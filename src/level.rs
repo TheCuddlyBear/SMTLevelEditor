@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const CURRENT_FORMAT_VERSION: i32 = 1;
+pub const MIN_FORMAT_VERSION: i32 = 1;
+pub const CURRENT_FORMAT_VERSION: i32 = 2;
 pub const MAX_HISTORY: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -26,10 +27,13 @@ pub struct LevelNote {
     pub onset_ms: i32,
     pub offset_ms: i32,
     pub pitch: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lyric: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LevelMetadata {
+    pub format_version: i32,
     pub id: String,
     pub title: String,
     pub artist: String,
@@ -44,6 +48,7 @@ pub struct EditorNote {
     pub onset_ms: i32,
     pub offset_ms: i32,
     pub pitch: i32,
+    pub lyric: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +126,7 @@ impl EditorDocument {
                     onset_ms: n.onset_ms,
                     offset_ms: n.offset_ms,
                     pitch: n.pitch,
+                    lyric: n.lyric,
                 }
             })
             .collect();
@@ -129,6 +135,7 @@ impl EditorDocument {
             level_path,
             level_dir,
             metadata: LevelMetadata {
+                format_version: def.format_version,
                 id: def.id,
                 title: def.title,
                 artist: def.artist,
@@ -211,11 +218,12 @@ impl EditorDocument {
                 onset_ms: n.onset_ms,
                 offset_ms: n.offset_ms,
                 pitch: n.pitch,
+                lyric: n.lyric.clone(),
             })
             .collect();
         sorted_notes.sort_by_key(|n| (n.onset_ms, n.pitch, n.offset_ms));
         LevelDefinition {
-            format_version: CURRENT_FORMAT_VERSION,
+            format_version: self.metadata.format_version,
             id: self.metadata.id.trim().to_string(),
             title: self.metadata.title.trim().to_string(),
             artist: self.metadata.artist.trim().to_string(),
@@ -270,12 +278,12 @@ fn has_windows_drive_prefix(s: &str) -> bool {
 pub fn validate_definition(def: &LevelDefinition, level_dir: &Path) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
 
-    if def.format_version != CURRENT_FORMAT_VERSION {
+    if !(MIN_FORMAT_VERSION..=CURRENT_FORMAT_VERSION).contains(&def.format_version) {
         issues.push(ValidationIssue {
             severity: IssueSeverity::Error,
             message: format!(
-                "Unsupported formatVersion {}; expected {}.",
-                def.format_version, CURRENT_FORMAT_VERSION
+                "Unsupported formatVersion {}; supported versions are {}-{}.",
+                def.format_version, MIN_FORMAT_VERSION, CURRENT_FORMAT_VERSION
             ),
         });
     }
@@ -369,6 +377,32 @@ pub fn validate_definition(def: &LevelDefinition, level_dir: &Path) -> Vec<Valid
                 ),
             });
         }
+        if let Some(lyric) = &note.lyric {
+            if def.format_version == 1 {
+                issues.push(ValidationIssue {
+                    severity: IssueSeverity::Error,
+                    message: format!(
+                        "Note #{} has a lyric, which requires formatVersion 2.",
+                        idx + 1
+                    ),
+                });
+            }
+            if lyric.trim().is_empty() {
+                issues.push(ValidationIssue {
+                    severity: IssueSeverity::Error,
+                    message: format!(
+                        "Note #{} has an empty or whitespace-only lyric.",
+                        idx + 1
+                    ),
+                });
+            }
+            if lyric.contains('\n') || lyric.contains('\r') {
+                issues.push(ValidationIssue {
+                    severity: IssueSeverity::Error,
+                    message: format!("Note #{} lyric must be a single line.", idx + 1),
+                });
+            }
+        }
         if note.onset_ms < prev_onset && !order_warned {
             issues.push(ValidationIssue {
                 severity: IssueSeverity::Error,
@@ -384,7 +418,7 @@ pub fn validate_definition(def: &LevelDefinition, level_dir: &Path) -> Vec<Valid
 
 pub fn validate_document(doc: &EditorDocument) -> Vec<ValidationIssue> {
     let mut def = LevelDefinition {
-        format_version: CURRENT_FORMAT_VERSION,
+        format_version: doc.metadata.format_version,
         id: doc.metadata.id.clone(),
         title: doc.metadata.title.clone(),
         artist: doc.metadata.artist.clone(),
@@ -398,6 +432,7 @@ pub fn validate_document(doc: &EditorDocument) -> Vec<ValidationIssue> {
                 onset_ms: n.onset_ms,
                 offset_ms: n.offset_ms,
                 pitch: n.pitch,
+                lyric: n.lyric.clone(),
             })
             .collect(),
     };
@@ -411,10 +446,11 @@ pub fn load_level_definition(path: &Path) -> Result<LevelDefinition> {
         .with_context(|| format!("Failed to read level file '{}'", path.display()))?;
     let def: LevelDefinition = serde_json::from_str(&content)
         .with_context(|| format!("Failed to parse JSON in '{}'", path.display()))?;
-    if def.format_version != CURRENT_FORMAT_VERSION {
+    if !(MIN_FORMAT_VERSION..=CURRENT_FORMAT_VERSION).contains(&def.format_version) {
         bail!(
-            "Unsupported formatVersion {} (expected {})",
+            "Unsupported formatVersion {} (supported: {}-{})",
             def.format_version,
+            MIN_FORMAT_VERSION,
             CURRENT_FORMAT_VERSION
         );
     }
@@ -597,11 +633,13 @@ mod tests {
                     onset_ms: 100,
                     offset_ms: 300,
                     pitch: 60,
+                    lyric: None,
                 },
                 LevelNote {
                     onset_ms: 100,
                     offset_ms: 400,
                     pitch: 64,
+                    lyric: None,
                 },
             ],
         };
@@ -614,13 +652,81 @@ mod tests {
             onset_ms: 50,
             offset_ms: 50,
             pitch: 130,
+            lyric: Some("oops".into()),
         });
         let issues = validate_definition(&invalid, &dir);
         assert!(issues.iter().any(|i| i.severity == IssueSeverity::Error && i.message.contains("BPM")));
         assert!(issues.iter().any(|i| i.severity == IssueSeverity::Error && i.message.contains("relative path")));
         assert!(issues.iter().any(|i| i.severity == IssueSeverity::Error && i.message.contains("invalid timing")));
         assert!(issues.iter().any(|i| i.severity == IssueSeverity::Error && i.message.contains("MIDI range")));
+        assert!(issues.iter().any(|i| i.severity == IssueSeverity::Error && i.message.contains("formatVersion 2")));
         assert!(issues.iter().any(|i| i.severity == IssueSeverity::Error && i.message.contains("ordered")));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v2_lyrics_roundtrip_and_validation() {
+        let dir = std::env::temp_dir().join("smt_level_v2_lyrics_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("song.ogg"), b"dummy").unwrap();
+        let path = dir.join("level.json");
+
+        let def = LevelDefinition {
+            format_version: 2,
+            id: "lyrics-test".into(),
+            title: "Lyrics Test".into(),
+            artist: "Singer".into(),
+            bpm: 120,
+            audio_file: "song.ogg".into(),
+            audio_offset_ms: 0,
+            notes: vec![
+                LevelNote {
+                    onset_ms: 100,
+                    offset_ms: 400,
+                    pitch: 60,
+                    lyric: Some("Hel-".into()),
+                },
+                LevelNote {
+                    onset_ms: 400,
+                    offset_ms: 700,
+                    pitch: 62,
+                    lyric: None,
+                },
+                LevelNote {
+                    onset_ms: 700,
+                    offset_ms: 1000,
+                    pitch: 64,
+                    lyric: Some("lo".into()),
+                },
+            ],
+        };
+        assert!(validate_definition(&def, &dir).is_empty());
+
+        let doc = EditorDocument::from_definition(path.clone(), def).unwrap();
+        save_level(&doc).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"formatVersion\": 2"));
+        assert!(text.contains("\"lyric\": \"Hel-\""));
+        assert_eq!(text.matches("\"lyric\"").count(), 2);
+
+        let reloaded = load_level(&path).unwrap();
+        assert_eq!(reloaded.metadata.format_version, 2);
+        assert_eq!(reloaded.notes[0].lyric.as_deref(), Some("Hel-"));
+        assert_eq!(reloaded.notes[1].lyric, None);
+        assert_eq!(reloaded.notes[2].lyric.as_deref(), Some("lo"));
+
+        let mut bad = reloaded.to_definition();
+        bad.notes[0].lyric = Some("   ".into());
+        bad.notes[2].lyric = Some("two\nlines".into());
+        let issues = validate_definition(&bad, &dir);
+        assert!(issues.iter().any(|i| i.message.contains("whitespace-only")));
+        assert!(issues.iter().any(|i| i.message.contains("single line")));
+
+        bad.format_version = 3;
+        let v3_issues = validate_definition(&bad, &dir);
+        assert!(v3_issues.iter().any(|i| i.message.contains("Unsupported formatVersion 3")));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -646,11 +752,13 @@ mod tests {
                     onset_ms: 500,
                     offset_ms: 700,
                     pitch: 64,
+                    lyric: None,
                 },
                 LevelNote {
                     onset_ms: 200,
                     offset_ms: 400,
                     pitch: 60,
+                    lyric: None,
                 },
             ],
         };
@@ -661,8 +769,10 @@ mod tests {
         assert!(text.contains("\"formatVersion\": 1"));
         assert!(text.contains("\"audioOffsetMs\": 15"));
         assert!(text.contains("\"onsetMs\": 200"));
+        assert!(!text.contains("\"lyric\""));
 
         let reloaded = load_level(&path).unwrap();
+        assert_eq!(reloaded.metadata.format_version, 1);
         assert_eq!(reloaded.notes[0].onset_ms, 200);
         assert_eq!(reloaded.notes[1].onset_ms, 500);
 

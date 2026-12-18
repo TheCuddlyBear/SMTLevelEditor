@@ -908,12 +908,14 @@ mod tests {
                 onset_ms: 1000,
                 offset_ms: 1500,
                 pitch: 60,
+                lyric: None,
             },
             EditorNote {
                 uid: 2,
                 onset_ms: 1100,
                 offset_ms: 1200,
                 pitch: 64,
+                lyric: None,
             },
         ];
         let snap = build_synth_snapshot(&notes, -200, 120, 44_100);

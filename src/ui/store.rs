@@ -19,6 +19,7 @@ pub struct ClipboardNote {
     pub relative_onset_ms: i32,
     pub duration_ms: i32,
     pub pitch: i32,
+    pub lyric: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -269,6 +270,7 @@ impl EditorStore {
                 relative_onset_ms: n.onset_ms - min_onset,
                 duration_ms: (n.offset_ms - n.onset_ms).max(20),
                 pitch: n.pitch,
+                lyric: n.lyric.clone(),
             })
             .collect();
         self.set_status(
@@ -301,6 +303,7 @@ impl EditorStore {
                 onset_ms: onset,
                 offset_ms: offset,
                 pitch: item.pitch.clamp(0, 127),
+                lyric: item.lyric.clone(),
             });
             self.selected_notes.insert(uid);
         }
@@ -347,6 +350,7 @@ impl EditorStore {
                 onset_ms: onset,
                 offset_ms: offset,
                 pitch: note.pitch,
+                lyric: note.lyric.clone(),
             });
             self.selected_notes.insert(uid);
         }
@@ -455,5 +459,73 @@ impl EditorStore {
         self.set_status(format!("Quantized selection to {}", snap.label()), false, cx);
         cx.emit(StoreEvent::DocumentMutated);
         cx.notify();
+    }
+
+    pub fn clear_selected_lyrics(&mut self, cx: &mut Context<Self>) {
+        if self.selected_notes.is_empty() {
+            return;
+        }
+        let Some(doc) = &mut self.document else {
+            return;
+        };
+        let has_any = doc
+            .notes
+            .iter()
+            .any(|n| self.selected_notes.contains(&n.uid) && n.lyric.is_some());
+        if !has_any {
+            return;
+        }
+        doc.push_undo();
+        for note in &mut doc.notes {
+            if self.selected_notes.contains(&note.uid) {
+                note.lyric = None;
+            }
+        }
+        doc.dirty = true;
+        self.set_status("Cleared lyrics on selected notes", false, cx);
+        cx.emit(StoreEvent::DocumentMutated);
+        cx.notify();
+    }
+
+    pub fn set_format_version(&mut self, version: i32, cx: &mut Context<Self>) {
+        let clamped = version.clamp(
+            crate::level::MIN_FORMAT_VERSION,
+            crate::level::CURRENT_FORMAT_VERSION,
+        );
+        let Some(doc) = &mut self.document else {
+            return;
+        };
+        if doc.metadata.format_version == clamped {
+            return;
+        }
+        doc.push_undo();
+        doc.metadata.format_version = clamped;
+        doc.dirty = true;
+        self.set_status(format!("Format version set to v{clamped}"), false, cx);
+        cx.emit(StoreEvent::DocumentMutated);
+        cx.notify();
+    }
+
+    pub fn select_next_note(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = &mut self.document else {
+            return;
+        };
+        doc.sort_notes();
+        if self.selected_notes.len() != 1 {
+            return;
+        }
+        let cur_uid = *self.selected_notes.iter().next().unwrap();
+        let Some(idx) = doc.notes.iter().position(|n| n.uid == cur_uid) else {
+            return;
+        };
+        if let Some(next_note) = doc.notes.get(idx + 1) {
+            let next_uid = next_note.uid;
+            let pitch = next_note.pitch;
+            self.selected_notes.clear();
+            self.selected_notes.insert(next_uid);
+            self.audio.trigger_preview(pitch);
+            cx.emit(StoreEvent::DocumentMutated);
+            cx.notify();
+        }
     }
 }

@@ -15,6 +15,7 @@ pub struct InspectorView {
     offset_input: Entity<TextInput>,
     note_onset_input: Entity<TextInput>,
     note_offset_input: Entity<TextInput>,
+    note_lyric_input: Entity<TextInput>,
     last_selected_uid: Option<u64>,
     tap_times: Vec<Instant>,
     syncing: bool,
@@ -29,6 +30,9 @@ impl InspectorView {
         let offset_input = cx.new(|cx| TextInput::new(cx, "0", "0", InputMode::SignedInt));
         let note_onset_input = cx.new(|cx| TextInput::new(cx, "0", "", InputMode::UnsignedInt));
         let note_offset_input = cx.new(|cx| TextInput::new(cx, "250", "", InputMode::UnsignedInt));
+        let note_lyric_input = cx.new(|cx| {
+            TextInput::new(cx, "Syllable / word (Enter → next)", "", InputMode::Text)
+        });
 
         cx.subscribe(&store, |this, _, event, cx| {
             match event {
@@ -156,6 +160,52 @@ impl InspectorView {
         })
         .detach();
 
+        cx.subscribe(&note_lyric_input, |this, _, event, cx| {
+            if this.syncing {
+                return;
+            }
+            match event {
+                TextInputEvent::Changed(val) => {
+                    let cleaned = val.replace(['\r', '\n'], " ");
+                    let lyric = if cleaned.trim().is_empty() {
+                        None
+                    } else {
+                        Some(cleaned)
+                    };
+                    this.store.update(cx, |s, cx| {
+                        if s.selected_notes.len() != 1 {
+                            return;
+                        }
+                        let uid = *s.selected_notes.iter().next().unwrap();
+                        let Some(doc) = &mut s.document else {
+                            return;
+                        };
+                        let mut upgraded = false;
+                        if let Some(note) = doc.notes.iter_mut().find(|n| n.uid == uid)
+                            && note.lyric != lyric
+                        {
+                            note.lyric = lyric;
+                            doc.dirty = true;
+                            if note.lyric.is_some() && doc.metadata.format_version < 2 {
+                                doc.metadata.format_version = 2;
+                                upgraded = true;
+                            }
+                        }
+                        if upgraded {
+                            s.set_status("Upgraded level format to v2 for lyrics", false, cx);
+                        } else {
+                            cx.notify();
+                        }
+                    });
+                }
+                TextInputEvent::Submit(_) => {
+                    this.store.update(cx, |s, cx| s.select_next_note(cx));
+                    this.sync_from_store(cx);
+                }
+            }
+        })
+        .detach();
+
         let mut view = Self {
             store,
             title_input,
@@ -165,6 +215,7 @@ impl InspectorView {
             offset_input,
             note_onset_input,
             note_offset_input,
+            note_lyric_input,
             last_selected_uid: None,
             tap_times: Vec::new(),
             syncing: false,
@@ -181,6 +232,7 @@ impl InspectorView {
             || self.offset_input.read(cx).is_focused(window)
             || self.note_onset_input.read(cx).is_focused(window)
             || self.note_offset_input.read(cx).is_focused(window)
+            || self.note_lyric_input.read(cx).is_focused(window)
     }
 
     fn update_single_selected_note_timing(
@@ -257,6 +309,11 @@ impl InspectorView {
             {
                 self.note_offset_input
                     .update(cx, |i, cx| i.set_value(note.offset_ms.to_string(), cx));
+            }
+            let lyric_str = note.lyric.clone().unwrap_or_default();
+            if uid_changed || self.note_lyric_input.read(cx).value() != lyric_str {
+                self.note_lyric_input
+                    .update(cx, |i, cx| i.set_value(lyric_str, cx));
             }
         } else {
             self.last_selected_uid = None;
@@ -380,6 +437,7 @@ impl Render for InspectorView {
         };
 
         let issues = store.validation_issues();
+        let format_version = doc.metadata.format_version;
         let audio_file = doc.metadata.audio_file.clone();
         let decoded = store.decoded_audio.clone();
         let audio_err = store.audio_load_error.clone();
@@ -410,6 +468,56 @@ impl Render for InspectorView {
                     .child(field_row("Title", self.title_input.clone()))
                     .child(field_row("Artist", self.artist_input.clone()))
                     .child(field_row("ID", self.id_input.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(label_text("Format Version"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(4.0))
+                                    .child(
+                                        small_btn("fmt-v1", "v1")
+                                            .h(px(24.0))
+                                            .bg(if format_version == 1 {
+                                                theme::c(theme::ACCENT_PRIMARY)
+                                            } else {
+                                                theme::c(theme::BG_PANEL)
+                                            })
+                                            .text_color(if format_version == 1 {
+                                                rgb(0xffffff)
+                                            } else {
+                                                theme::c(theme::TEXT_SECONDARY)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.store
+                                                    .update(cx, |s, cx| s.set_format_version(1, cx));
+                                            })),
+                                    )
+                                    .child(
+                                        small_btn("fmt-v2", "v2 (lyrics)")
+                                            .h(px(24.0))
+                                            .bg(if format_version == 2 {
+                                                theme::c(theme::ACCENT_PRIMARY)
+                                            } else {
+                                                theme::c(theme::BG_PANEL)
+                                            })
+                                            .text_color(if format_version == 2 {
+                                                rgb(0xffffff)
+                                            } else {
+                                                theme::c(theme::TEXT_SECONDARY)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.store
+                                                    .update(cx, |s, cx| s.set_format_version(2, cx));
+                                            })),
+                                    ),
+                            ),
+                    )
                     .child(
                         div()
                             .flex()
@@ -582,6 +690,7 @@ impl Render for InspectorView {
                             .child(div().flex_1().child(field_row("Onset (ms)", self.note_onset_input.clone())))
                             .child(div().flex_1().child(field_row("Offset (ms)", self.note_offset_input.clone()))),
                     )
+                    .child(field_row("Lyric (v2)", self.note_lyric_input.clone()))
                     .child(
                         small_btn("del-note", "Delete Note")
                             .w_full()
@@ -634,6 +743,14 @@ impl Render for InspectorView {
                             })),
                     )
                     .child(
+                        small_btn("clear-lyrics-sel", "Clear Lyrics")
+                            .w_full()
+                            .justify_center()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.clear_selected_lyrics(cx));
+                            })),
+                    )
+                    .child(
                         small_btn("del-sel", "Delete Selected")
                             .w_full()
                             .justify_center()
@@ -670,7 +787,9 @@ impl Render for InspectorView {
                             .border_color(theme::ca(0x22c55e55))
                             .text_xs()
                             .text_color(theme::c(theme::SUCCESS))
-                            .child("Valid for SMTGame (formatVersion 1)")
+                            .child(format!(
+                                "Valid for SMTGame (formatVersion {format_version})"
+                            ))
                             .into_any_element()
                     } else {
                         div()

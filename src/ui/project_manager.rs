@@ -546,16 +546,29 @@ impl ProjectManagerView {
         };
 
         let meta_summary = if let Some(def) = &entry.definition {
-            format!(
-                "id: {} · {} BPM · {} notes · audio: {}",
-                def.id,
-                def.bpm,
-                def.notes.len(),
-                def.audio_file
-            )
+            let lyric_count = def.notes.iter().filter(|n| n.lyric.is_some()).count();
+            if lyric_count > 0 {
+                format!(
+                    "id: {} · {} BPM · {} notes · {} lyrics · audio: {}",
+                    def.id,
+                    def.bpm,
+                    def.notes.len(),
+                    lyric_count,
+                    def.audio_file
+                )
+            } else {
+                format!(
+                    "id: {} · {} BPM · {} notes · audio: {}",
+                    def.id,
+                    def.bpm,
+                    def.notes.len(),
+                    def.audio_file
+                )
+            }
         } else {
             format!("folder: {}", entry.folder_name)
         };
+        let version_badge = entry.definition.as_ref().map(|d| d.format_version);
 
         let title = entry.display_title().to_string();
         let artist = entry.display_artist().to_string();
@@ -600,6 +613,22 @@ impl ProjectManagerView {
                                     .text_color(theme::c(theme::TEXT_SECONDARY))
                                     .child(format!("by {artist}")),
                             )
+                            .when_some(version_badge, |d, ver| {
+                                d.child(
+                                    div()
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .bg(theme::ca(if ver >= 2 { 0x4f8cff22 } else { 0x64748b22 }))
+                                        .text_xs()
+                                        .text_color(if ver >= 2 {
+                                            theme::c(theme::ACCENT_PRIMARY)
+                                        } else {
+                                            theme::c(theme::TEXT_MUTED)
+                                        })
+                                        .child(format!("v{ver}")),
+                                )
+                            })
                             .child(
                                 div()
                                     .px(px(6.0))

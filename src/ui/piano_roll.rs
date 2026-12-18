@@ -418,6 +418,7 @@ impl PianoRollView {
                 onset_ms: onset,
                 offset_ms: onset + default_dur,
                 pitch,
+                lyric: None,
             });
             doc.dirty = true;
             store.selected_notes.clear();
@@ -1177,22 +1178,74 @@ impl Render for PianoRollView {
                                     .border_color(border),
                                 );
 
-                                if w >= 30.0 && h >= 12.0 {
-                                    let label = midi_note_name(note.pitch);
-                                    let text_col = if is_selected || is_active_now {
-                                        rgb(0x0f1117)
+                                if h >= 12.0 {
+                                    let label = if let Some(lyric) = &note.lyric {
+                                        if w >= 72.0 {
+                                            format!("{lyric} ({})", midi_note_name(note.pitch))
+                                        } else if w >= 22.0 {
+                                            lyric.clone()
+                                        } else {
+                                            String::new()
+                                        }
+                                    } else if w >= 30.0 {
+                                        midi_note_name(note.pitch)
                                     } else {
-                                        rgb(0xf8fafc)
+                                        String::new()
                                     };
-                                    paint_text(
-                                        window,
-                                        cx,
-                                        &label,
-                                        point(px(x1 + 5.0), px(y + (h - 11.0) * 0.5)),
-                                        10.5,
-                                        text_col,
-                                    );
+                                    if !label.is_empty() {
+                                        let text_col = if is_selected || is_active_now {
+                                            rgb(0x0f1117)
+                                        } else {
+                                            rgb(0xf8fafc)
+                                        };
+                                        paint_text(
+                                            window,
+                                            cx,
+                                            &label,
+                                            point(px(x1 + 5.0), px(y + (h - 11.0) * 0.5)),
+                                            10.5,
+                                            text_col,
+                                        );
+                                    }
                                 }
+                            }
+
+                            // Active lyric preview overlay
+                            let active_lyrics: Vec<&str> = notes
+                                .iter()
+                                .filter(|n| {
+                                    (n.onset_ms as f64) <= chart_playhead
+                                        && chart_playhead < (n.offset_ms as f64)
+                                })
+                                .filter_map(|n| n.lyric.as_deref())
+                                .collect();
+                            if !active_lyrics.is_empty() {
+                                let text = active_lyrics.join(" · ");
+                                let est_w = (text.chars().count() as f32 * 9.5 + 28.0)
+                                    .clamp(80.0, (grid_w - 32.0).max(80.0));
+                                let pill_h = 30.0;
+                                let pill_x = grid_x + (grid_w - est_w) * 0.5;
+                                let pill_y = grid_y + grid_h - pill_h - 16.0;
+                                window.paint_quad(
+                                    fill(
+                                        Bounds {
+                                            origin: point(px(pill_x), px(pill_y)),
+                                            size: size(px(est_w), px(pill_h)),
+                                        },
+                                        theme::ca(0x0f1117dd),
+                                    )
+                                    .corner_radii(px(8.0))
+                                    .border_widths(px(1.0))
+                                    .border_color(theme::ca(0x22c55e88)),
+                                );
+                                paint_text(
+                                    window,
+                                    cx,
+                                    &text,
+                                    point(px(pill_x + 14.0), px(pill_y + 7.5)),
+                                    13.5,
+                                    theme::c(theme::TEXT_PRIMARY),
+                                );
                             }
 
                             // Marquee box
