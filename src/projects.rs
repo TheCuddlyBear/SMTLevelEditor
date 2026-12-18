@@ -5,7 +5,7 @@ use crate::level::{
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use std::process::Command;
 
 #[derive(Debug, Clone)]
@@ -51,23 +51,55 @@ impl ProjectEntry {
     }
 }
 
+fn resolve_documents_dir() -> PathBuf {
+    dirs::document_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Documents")))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn ensure_touchmusic_levels_dir(docs_dir: &Path) -> Result<PathBuf> {
+    let dir = docs_dir.join("TouchMusic").join("levels");
+    if !dir.is_dir() {
+        fs::create_dir_all(&dir).with_context(|| {
+            format!("Failed to create TouchMusic levels directory '{}'", dir.display())
+        })?;
+    }
+    Ok(dir)
+}
+
 pub fn default_levels_dir() -> PathBuf {
-    let base = dirs::document_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("TouchMusic").join("levels");
-    let _ = fs::create_dir_all(&dir);
-    dir
+    let docs = resolve_documents_dir();
+    match ensure_touchmusic_levels_dir(&docs) {
+        Ok(dir) => dir,
+        Err(err) => {
+            eprintln!("{err}");
+            docs.join("TouchMusic").join("levels")
+        }
+    }
+}
+
+pub fn is_smtgame_source_dir(dir: &Path) -> bool {
+    dir.join("project.godot").is_file()
+        && dir.join("TouchMusic.csproj").is_file()
+        && dir.join("scenes").join("levels").join("LevelLoader.cs").is_file()
+        && dir.join("levels").is_dir()
 }
 
 pub fn detect_smtgame_levels_dir() -> Option<PathBuf> {
-    let docs = dirs::document_dir()?;
-    let candidate = docs.join("SMTGame").join("levels");
-    if candidate.is_dir() {
-        Some(candidate)
-    } else {
-        None
+    let mut candidates = vec![resolve_documents_dir().join("SMTGame")];
+    if let Ok(cwd) = std::env::current_dir()
+        && let Some(parent) = cwd.parent()
+    {
+        let sibling = parent.join("SMTGame");
+        if sibling != candidates[0] {
+            candidates.push(sibling);
+        }
     }
+
+    candidates
+        .into_iter()
+        .find(|root| is_smtgame_source_dir(root))
+        .map(|root| root.join("levels"))
 }
 
 pub fn find_level_file_in_dir(dir: &Path) -> Option<PathBuf> {
@@ -379,7 +411,15 @@ pub fn reveal_in_explorer(path: &Path) {
         };
         let _ = Command::new("xdg-open").arg(target).spawn();
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        if path.is_file() {
+            let _ = Command::new("open").arg("-R").arg(path).spawn();
+        } else {
+            let _ = Command::new("open").arg(path).spawn();
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         let _ = path;
     }
@@ -426,6 +466,45 @@ mod tests {
         delete_project(dup_path.parent().unwrap()).unwrap();
         let scanned3 = scan_projects(&projects_root);
         assert_eq!(scanned3.len(), 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ensure_touchmusic_levels_dir_creates_missing_dir() {
+        let root = std::env::temp_dir().join("smt_ensure_touchmusic_test");
+        let _ = fs::remove_dir_all(&root);
+
+        let created = ensure_touchmusic_levels_dir(&root).unwrap();
+        assert!(created.is_dir());
+        assert_eq!(created, root.join("TouchMusic").join("levels"));
+
+        // Calling again when already present succeeds idempotently.
+        let again = ensure_touchmusic_levels_dir(&root).unwrap();
+        assert_eq!(again, created);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn smtgame_source_detection_requires_source_files() {
+        let root = std::env::temp_dir().join("smt_game_detect_test");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("levels")).unwrap();
+
+        // Only having levels/ is not enough.
+        assert!(!is_smtgame_source_dir(&root));
+
+        fs::write(root.join("project.godot"), b"").unwrap();
+        assert!(!is_smtgame_source_dir(&root));
+
+        fs::write(root.join("TouchMusic.csproj"), b"").unwrap();
+        assert!(!is_smtgame_source_dir(&root));
+
+        let loader_dir = root.join("scenes").join("levels");
+        fs::create_dir_all(&loader_dir).unwrap();
+        fs::write(loader_dir.join("LevelLoader.cs"), b"").unwrap();
+        assert!(is_smtgame_source_dir(&root));
 
         let _ = fs::remove_dir_all(&root);
     }

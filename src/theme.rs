@@ -35,6 +35,7 @@ pub const ACCENT_ZERO_MARKER: u32 = 0xa855f7;
 pub const SUCCESS: u32 = 0x22c55e;
 pub const WARNING: u32 = 0xf59e0b;
 pub const DANGER: u32 = 0xef4444;
+#[cfg(not(target_os = "macos"))]
 pub const CLOSE_HOVER: u32 = 0xdc2626;
 
 pub const PIANO_WHITE_KEY: u32 = 0xdbe2ef;

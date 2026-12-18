@@ -923,7 +923,8 @@ impl PianoRollView {
         let header_h = self.header_height(cx);
         let grid_h = (f32::from(bounds.size.height) - header_h - LYRICS_HEIGHT).max(100.0);
 
-        if event.modifiers.control && event.modifiers.shift {
+        let primary_mod = event.modifiers.control || event.modifiers.platform;
+        if primary_mod && event.modifiers.shift {
             let factor = if dy > 0.0 { 1.12 } else { 0.89 };
             self.row_height = (self.row_height * factor).clamp(10.0, 36.0);
             self.clamp_scroll(grid_h);
@@ -931,7 +932,7 @@ impl PianoRollView {
             return;
         }
 
-        if event.modifiers.control {
+        if primary_mod {
             let local = self.local_pos(event.position);
             let factor = if dy > 0.0 { 1.18 } else { 0.85 };
             self.zoom_horizontal(factor, Some(local.x), cx);

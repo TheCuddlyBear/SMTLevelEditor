@@ -17,7 +17,7 @@ fn main() {
             titlebar: Some(TitlebarOptions {
                 title: Some("SMT Level Editor".into()),
                 appears_transparent: true,
-                ..Default::default()
+                traffic_light_position: Some(point(px(12.0), px(10.0))),
             }),
             ..Default::default()
         };
@@ -29,5 +29,6 @@ fn main() {
             view
         })
         .detach();
+        cx.activate(true);
     });
 }

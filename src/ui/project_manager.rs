@@ -88,6 +88,8 @@ impl ProjectManagerView {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let _ = default_levels_dir();
+        self.smtgame_dir = detect_smtgame_levels_dir();
         self.projects = scan_projects(&self.active_root);
         self.confirm_delete_folder = None;
         cx.notify();
@@ -275,8 +277,7 @@ impl Render for ProjectManagerView {
                                 ))
                             })
                             .when_some(smtgame_dir, |d, game_dir| {
-                                let is_game = self.active_root == game_dir;
-                                if is_game {
+                                if self.active_root == game_dir {
                                     d
                                 } else {
                                     d.child(pm_btn("pm-game-dir", "SMTGame/levels").on_click(

@@ -3,10 +3,15 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 pub const TITLEBAR_HEIGHT: f32 = 34.0;
+#[cfg(not(target_os = "macos"))]
 const CONTROL_BTN_WIDTH: f32 = 44.0;
 
 pub fn render_titlebar(subtitle: Option<(String, bool)>, window: &Window) -> impl IntoElement {
+    #[cfg(target_os = "macos")]
+    let _ = window;
+    #[cfg(not(target_os = "macos"))]
     let is_maximized = window.is_maximized();
+    let left_pad = if cfg!(target_os = "macos") { 78.0 } else { 12.0 };
 
     div()
         .id("custom-titlebar")
@@ -26,7 +31,8 @@ pub fn render_titlebar(subtitle: Option<(String, bool)>, window: &Window) -> imp
                 .id("titlebar-drag-area")
                 .flex_1()
                 .h_full()
-                .px(px(12.0))
+                .pl(px(left_pad))
+                .pr(px(12.0))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -109,20 +115,30 @@ pub fn render_titlebar(subtitle: Option<(String, bool)>, window: &Window) -> imp
                     )
                 }),
         )
-        // Right-aligned window controls
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .h_full()
-                .flex_shrink_0()
-                .child(minimize_button())
-                .child(maximize_button(is_maximized))
-                .child(close_button()),
-        )
+        // Right-aligned window controls (macOS uses native traffic lights)
+        .when(!cfg!(target_os = "macos"), |d| {
+            #[cfg(not(target_os = "macos"))]
+            {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .h_full()
+                        .flex_shrink_0()
+                        .child(minimize_button())
+                        .child(maximize_button(is_maximized))
+                        .child(close_button()),
+                )
+            }
+            #[cfg(target_os = "macos")]
+            {
+                d
+            }
+        })
 }
 
+#[cfg(not(target_os = "macos"))]
 fn minimize_button() -> impl IntoElement {
     let base = div()
         .id("win-btn-min")
@@ -158,6 +174,7 @@ fn minimize_button() -> impl IntoElement {
     base
 }
 
+#[cfg(not(target_os = "macos"))]
 fn maximize_button(is_maximized: bool) -> impl IntoElement {
     let base = div()
         .id("win-btn-max")
@@ -221,6 +238,7 @@ fn maximize_button(is_maximized: bool) -> impl IntoElement {
     base
 }
 
+#[cfg(not(target_os = "macos"))]
 fn close_button() -> impl IntoElement {
     let base = div()
         .id("win-btn-close")

@@ -270,6 +270,14 @@ impl AppView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if cfg!(target_os = "macos")
+            && event.keystroke.modifiers.platform
+            && event.keystroke.key == "q"
+        {
+            cx.quit();
+            cx.stop_propagation();
+            return;
+        }
         if self.screen == AppScreen::Loading {
             if event.keystroke.key == "escape" {
                 self.cancel_loading(cx);
