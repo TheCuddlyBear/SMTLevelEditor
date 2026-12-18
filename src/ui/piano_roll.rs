@@ -12,6 +12,7 @@ use std::rc::Rc;
 const PIANO_WIDTH: f32 = 64.0;
 const RULER_HEIGHT: f32 = 30.0;
 const WAVEFORM_HEIGHT: f32 = 44.0;
+const LYRICS_HEIGHT: f32 = 30.0;
 const EDGE_RESIZE_PX: f32 = 7.0;
 const MIN_NOTE_MS: i32 = 20;
 
@@ -120,7 +121,7 @@ impl PianoRollView {
         let bounds = self.last_bounds.get();
         let show_wave = self.store.read(cx).show_waveform;
         let header_h = RULER_HEIGHT + if show_wave { WAVEFORM_HEIGHT } else { 0.0 };
-        let grid_h = (f32::from(bounds.size.height) - header_h).max(320.0);
+        let grid_h = (f32::from(bounds.size.height) - header_h - LYRICS_HEIGHT).max(320.0);
         let visible_rows = grid_h / self.row_height;
 
         let (median_pitch, min_song_ms, max_song_ms) = {
@@ -275,6 +276,8 @@ impl PianoRollView {
         let header_h = self.header_height(cx);
         let grid_left = PIANO_WIDTH;
         let grid_top = header_h;
+        let total_h = f32::from(self.last_bounds.get().size.height);
+        let grid_bottom = (total_h - LYRICS_HEIGHT).max(grid_top);
 
         // 1. Ruler click -> scrub playhead
         if pos.x >= grid_left && pos.y < RULER_HEIGHT {
@@ -294,8 +297,55 @@ impl PianoRollView {
             return;
         }
 
-        // 3. Piano gutter click -> audition pitch
-        if pos.x < grid_left && pos.y >= grid_top {
+        // 3. Lyrics lane click -> select lyric note (or seek playhead)
+        if pos.x >= grid_left && pos.y >= grid_bottom {
+            let shift = event.modifiers.shift;
+            let hit_lyric_uid = {
+                let store = self.store.read(cx);
+                store.document.as_ref().and_then(|doc| {
+                    let offset = doc.metadata.audio_offset_ms as f64;
+                    doc.notes.iter().rev().find_map(|note| {
+                        let lyric = note.lyric.as_deref()?;
+                        let x1 = self.song_ms_to_x(note.onset_ms as f64 + offset, grid_left);
+                        let x2 = self.song_ms_to_x(note.offset_ms as f64 + offset, grid_left);
+                        let est_w = lyric.chars().count() as f32 * 7.2 + 10.0;
+                        let hit_end = x2.max(x1 + est_w);
+                        if pos.x >= x1 - 2.0 && pos.x <= hit_end {
+                            Some((note.uid, note.pitch))
+                        } else {
+                            None
+                        }
+                    })
+                })
+            };
+
+            if let Some((uid, pitch)) = hit_lyric_uid {
+                self.store.update(cx, |s, cx| {
+                    if shift {
+                        if s.selected_notes.contains(&uid) {
+                            s.selected_notes.remove(&uid);
+                        } else {
+                            s.selected_notes.insert(uid);
+                        }
+                    } else {
+                        s.selected_notes.clear();
+                        s.selected_notes.insert(uid);
+                    }
+                    s.audio.trigger_preview(pitch);
+                    cx.emit(StoreEvent::DocumentMutated);
+                    cx.notify();
+                });
+            } else {
+                let song_ms = self.x_to_song_ms(pos.x, grid_left).max(0.0);
+                self.store.read(cx).audio.seek_ms(song_ms);
+                self.drag = DragState::ScrubRuler;
+                cx.notify();
+            }
+            return;
+        }
+
+        // 4. Piano gutter click -> audition pitch
+        if pos.x < grid_left && pos.y >= grid_top && pos.y < grid_bottom {
             let pitch = self.y_to_pitch(pos.y, grid_top);
             self.store.update(cx, |s, cx| {
                 s.preview_pitch = Some(pitch);
@@ -306,7 +356,7 @@ impl PianoRollView {
             return;
         }
 
-        if pos.x < grid_left || pos.y < grid_top {
+        if pos.x < grid_left || pos.y < grid_top || pos.y >= grid_bottom {
             return;
         }
 
@@ -448,7 +498,8 @@ impl PianoRollView {
     ) {
         let pos = self.local_pos(event.position);
         let header_h = self.header_height(cx);
-        if pos.x < PIANO_WIDTH || pos.y < header_h {
+        let grid_bottom = (f32::from(self.last_bounds.get().size.height) - LYRICS_HEIGHT).max(header_h);
+        if pos.x < PIANO_WIDTH || pos.y < header_h || pos.y >= grid_bottom {
             return;
         }
         self.store.update(cx, |store, cx| {
@@ -496,8 +547,9 @@ impl PianoRollView {
         let header_h = self.header_height(cx);
         let grid_left = PIANO_WIDTH;
         let grid_top = header_h;
+        let grid_bottom = (f32::from(self.last_bounds.get().size.height) - LYRICS_HEIGHT).max(grid_top);
 
-        if pos.y >= grid_top {
+        if pos.y >= grid_top && pos.y < grid_bottom {
             let p = self.y_to_pitch(pos.y, grid_top);
             if self.hover_pitch != Some(p) {
                 self.hover_pitch = Some(p);
@@ -538,7 +590,7 @@ impl PianoRollView {
                 self.scroll_ms = (orig_scroll_ms - dx / self.px_per_ms).max(-2000.0);
                 self.top_pitch = orig_top_pitch + dy / self.row_height;
                 let bounds = self.last_bounds.get();
-                let grid_h = (f32::from(bounds.size.height) - header_h).max(100.0);
+                let grid_h = (f32::from(bounds.size.height) - header_h - LYRICS_HEIGHT).max(100.0);
                 self.clamp_scroll(grid_h);
                 cx.notify();
             }
@@ -869,7 +921,7 @@ impl PianoRollView {
 
         let bounds = self.last_bounds.get();
         let header_h = self.header_height(cx);
-        let grid_h = (f32::from(bounds.size.height) - header_h).max(100.0);
+        let grid_h = (f32::from(bounds.size.height) - header_h - LYRICS_HEIGHT).max(100.0);
 
         if event.modifiers.control && event.modifiers.shift {
             let factor = if dy > 0.0 { 1.12 } else { 0.89 };
@@ -963,11 +1015,16 @@ impl Render for PianoRollView {
                         let grid_x = ox + PIANO_WIDTH;
                         let grid_y = oy + header_h;
                         let grid_w = total_w - PIANO_WIDTH;
-                        let grid_h = total_h - header_h;
+                        let grid_h = (total_h - header_h - LYRICS_HEIGHT).max(40.0);
+                        let lyrics_y = grid_y + grid_h;
 
                         let grid_bounds = Bounds {
                             origin: point(px(grid_x), px(grid_y)),
                             size: size(px(grid_w), px(grid_h)),
+                        };
+                        let lyrics_bounds = Bounds {
+                            origin: point(px(grid_x), px(lyrics_y)),
+                            size: size(px(grid_w), px(LYRICS_HEIGHT)),
                         };
                         let ruler_bounds = Bounds {
                             origin: point(px(grid_x), px(oy)),
@@ -1178,74 +1235,22 @@ impl Render for PianoRollView {
                                     .border_color(border),
                                 );
 
-                                if h >= 12.0 {
-                                    let label = if let Some(lyric) = &note.lyric {
-                                        if w >= 72.0 {
-                                            format!("{lyric} ({})", midi_note_name(note.pitch))
-                                        } else if w >= 22.0 {
-                                            lyric.clone()
-                                        } else {
-                                            String::new()
-                                        }
-                                    } else if w >= 30.0 {
-                                        midi_note_name(note.pitch)
+                                if w >= 30.0 && h >= 12.0 {
+                                    let label = midi_note_name(note.pitch);
+                                    let text_col = if is_selected || is_active_now {
+                                        rgb(0x0f1117)
                                     } else {
-                                        String::new()
+                                        rgb(0xf8fafc)
                                     };
-                                    if !label.is_empty() {
-                                        let text_col = if is_selected || is_active_now {
-                                            rgb(0x0f1117)
-                                        } else {
-                                            rgb(0xf8fafc)
-                                        };
-                                        paint_text(
-                                            window,
-                                            cx,
-                                            &label,
-                                            point(px(x1 + 5.0), px(y + (h - 11.0) * 0.5)),
-                                            10.5,
-                                            text_col,
-                                        );
-                                    }
+                                    paint_text(
+                                        window,
+                                        cx,
+                                        &label,
+                                        point(px(x1 + 5.0), px(y + (h - 11.0) * 0.5)),
+                                        10.5,
+                                        text_col,
+                                    );
                                 }
-                            }
-
-                            // Active lyric preview overlay
-                            let active_lyrics: Vec<&str> = notes
-                                .iter()
-                                .filter(|n| {
-                                    (n.onset_ms as f64) <= chart_playhead
-                                        && chart_playhead < (n.offset_ms as f64)
-                                })
-                                .filter_map(|n| n.lyric.as_deref())
-                                .collect();
-                            if !active_lyrics.is_empty() {
-                                let text = active_lyrics.join(" · ");
-                                let est_w = (text.chars().count() as f32 * 9.5 + 28.0)
-                                    .clamp(80.0, (grid_w - 32.0).max(80.0));
-                                let pill_h = 30.0;
-                                let pill_x = grid_x + (grid_w - est_w) * 0.5;
-                                let pill_y = grid_y + grid_h - pill_h - 16.0;
-                                window.paint_quad(
-                                    fill(
-                                        Bounds {
-                                            origin: point(px(pill_x), px(pill_y)),
-                                            size: size(px(est_w), px(pill_h)),
-                                        },
-                                        theme::ca(0x0f1117dd),
-                                    )
-                                    .corner_radii(px(8.0))
-                                    .border_widths(px(1.0))
-                                    .border_color(theme::ca(0x22c55e88)),
-                                );
-                                paint_text(
-                                    window,
-                                    cx,
-                                    &text,
-                                    point(px(pill_x + 14.0), px(pill_y + 7.5)),
-                                    13.5,
-                                    theme::c(theme::TEXT_PRIMARY),
-                                );
                             }
 
                             // Marquee box
@@ -1384,6 +1389,155 @@ impl Render for PianoRollView {
                             ));
                         });
 
+                        // === 3B. MUSICAL-SCORE LYRICS LANE ===
+                        window.with_content_mask(Some(ContentMask { bounds: lyrics_bounds }), |window| {
+                            window.paint_quad(fill(lyrics_bounds, theme::c(theme::BG_RULER)));
+
+                            // Subtle bar dividers aligned with grid above
+                            let b_ms = beat_ms(bpm);
+                            let offset_f = audio_offset_ms as f64;
+                            let bar_ms = b_ms * 4.0;
+                            let first_bar = ((visible_start_ms - offset_f) / bar_ms).floor() as i64;
+                            let last_bar = ((visible_end_ms - offset_f) / bar_ms).ceil() as i64;
+                            for bar_idx in first_bar..=last_bar {
+                                if bar_idx < 0 {
+                                    continue;
+                                }
+                                let song_ms = offset_f + (bar_idx as f64) * bar_ms;
+                                let x = grid_x + ((song_ms - scroll_ms) * px_per_ms) as f32;
+                                window.paint_quad(fill(
+                                    Bounds {
+                                        origin: point(px(x), px(lyrics_y)),
+                                        size: size(px(1.0), px(LYRICS_HEIGHT)),
+                                    },
+                                    theme::c(0x2b3347),
+                                ));
+                            }
+
+                            // Group lyrics by onset_ms so chord syllables never overlap
+                            struct LyricItem {
+                                onset_ms: i32,
+                                max_offset_ms: i32,
+                                text: String,
+                                is_selected: bool,
+                                is_active: bool,
+                            }
+                            let chart_playhead = playhead_ms - offset_f;
+                            let mut items: Vec<LyricItem> = Vec::new();
+                            for note in notes {
+                                let Some(lyric) = &note.lyric else {
+                                    continue;
+                                };
+                                let n_start = (note.onset_ms as f64) + offset_f;
+                                let n_end = (note.offset_ms as f64) + offset_f;
+                                if n_end < visible_start_ms - 400.0 || n_start > visible_end_ms {
+                                    continue;
+                                }
+                                let sel = selected_notes.contains(&note.uid);
+                                let act = is_playing
+                                    && (note.onset_ms as f64) <= chart_playhead
+                                    && chart_playhead < (note.offset_ms as f64);
+                                if let Some(last) = items.last_mut()
+                                    && last.onset_ms == note.onset_ms
+                                {
+                                    last.text.push_str(" / ");
+                                    last.text.push_str(lyric);
+                                    last.max_offset_ms = last.max_offset_ms.max(note.offset_ms);
+                                    last.is_selected |= sel;
+                                    last.is_active |= act;
+                                } else {
+                                    items.push(LyricItem {
+                                        onset_ms: note.onset_ms,
+                                        max_offset_ms: note.offset_ms,
+                                        text: lyric.clone(),
+                                        is_selected: sel,
+                                        is_active: act,
+                                    });
+                                }
+                            }
+
+                            for item in items {
+                                let x1 = grid_x
+                                    + ((item.onset_ms as f64 + offset_f - scroll_ms) * px_per_ms)
+                                        as f32;
+                                let x2 = grid_x
+                                    + ((item.max_offset_ms as f64 + offset_f - scroll_ms)
+                                        * px_per_ms) as f32;
+                                let est_text_w = item.text.chars().count() as f32 * 6.8;
+                                let pill_w = (est_text_w + 10.0).max(18.0);
+                                let pill_h = 20.0;
+                                let pill_y = lyrics_y + (LYRICS_HEIGHT - pill_h) * 0.5;
+
+                                let (bg_opt, border_opt, text_col) = if item.is_active {
+                                    (
+                                        Some(theme::ca(0x22c55e33)),
+                                        Some(theme::c(theme::ACCENT_NOTE_PLAYING)),
+                                        theme::c(theme::ACCENT_NOTE_PLAYING_BORDER),
+                                    )
+                                } else if item.is_selected {
+                                    (
+                                        Some(theme::ca(0xf59e0b33)),
+                                        Some(theme::c(theme::ACCENT_NOTE_SELECTED)),
+                                        theme::c(theme::ACCENT_NOTE_SELECTED_BORDER),
+                                    )
+                                } else {
+                                    (None, None, theme::c(theme::TEXT_PRIMARY))
+                                };
+
+                                if let Some(bg) = bg_opt {
+                                    window.paint_quad(
+                                        fill(
+                                            Bounds {
+                                                origin: point(px(x1), px(pill_y)),
+                                                size: size(px(pill_w), px(pill_h)),
+                                            },
+                                            bg,
+                                        )
+                                        .corner_radii(px(4.0))
+                                        .border_widths(px(1.0))
+                                        .border_color(border_opt.unwrap_or(bg)),
+                                    );
+                                }
+
+                                // Score-style melisma extender line when note lasts beyond syllable
+                                let ext_start = x1 + est_text_w + 8.0;
+                                if !item.text.trim_end().ends_with('-') && x2 - ext_start > 14.0 {
+                                    let ext_col = if item.is_active {
+                                        theme::c(theme::ACCENT_NOTE_PLAYING)
+                                    } else if item.is_selected {
+                                        theme::c(theme::ACCENT_NOTE_SELECTED)
+                                    } else {
+                                        theme::c(theme::TEXT_MUTED)
+                                    };
+                                    window.paint_quad(fill(
+                                        Bounds {
+                                            origin: point(px(ext_start), px(lyrics_y + 21.0)),
+                                            size: size(px((x2 - ext_start - 3.0).max(1.0)), px(1.0)),
+                                        },
+                                        ext_col,
+                                    ));
+                                }
+
+                                paint_text(
+                                    window,
+                                    cx,
+                                    &item.text,
+                                    point(px(x1 + 4.0), px(lyrics_y + 9.0)),
+                                    11.5,
+                                    text_col,
+                                );
+                            }
+
+                            // Top border separating note grid and lyrics lane
+                            window.paint_quad(fill(
+                                Bounds {
+                                    origin: point(px(grid_x), px(lyrics_y)),
+                                    size: size(px(grid_w), px(1.0)),
+                                },
+                                theme::c(theme::BORDER),
+                            ));
+                        });
+
                         // === 4. PLAYHEAD LINE & TRIANGLE ===
                         if playhead_ms >= visible_start_ms - 10.0 && playhead_ms <= visible_end_ms + 10.0 {
                             let px_pos = grid_x + ((playhead_ms - scroll_ms) * px_per_ms) as f32;
@@ -1488,6 +1642,32 @@ impl Render for PianoRollView {
                                 theme::c(theme::BORDER),
                             ));
                         });
+
+                        // === 7. BOTTOM-LEFT LYRICS LABEL ===
+                        window.paint_quad(
+                            fill(
+                                Bounds {
+                                    origin: point(px(ox), px(lyrics_y)),
+                                    size: size(px(PIANO_WIDTH), px(LYRICS_HEIGHT)),
+                                },
+                                theme::c(theme::BG_PANEL),
+                            )
+                            .border_widths(Edges {
+                                top: px(1.0),
+                                left: px(0.0),
+                                right: px(1.0),
+                                bottom: px(0.0),
+                            })
+                            .border_color(theme::c(theme::BORDER)),
+                        );
+                        paint_text(
+                            window,
+                            cx,
+                            "LYRICS",
+                            point(px(ox + 11.0), px(lyrics_y + 9.5)),
+                            9.5,
+                            theme::c(theme::TEXT_MUTED),
+                        );
                     },
                 )
                 .size_full(),
