@@ -387,6 +387,9 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     pub fn new() -> Self {
+        #[cfg(target_os = "linux")]
+        ensure_pulse_cookie();
+
         let mut fallback_sr = 48_000u32;
         let shared_placeholder;
 
@@ -413,6 +416,12 @@ impl AudioEngine {
                 }
                 SampleFormat::U16 => {
                     Self::build_typed_stream::<u16>(&device, &config, channels, &shared, err_fn)
+                }
+                SampleFormat::I32 => {
+                    Self::build_typed_stream::<i32>(&device, &config, channels, &shared, err_fn)
+                }
+                SampleFormat::U8 => {
+                    Self::build_typed_stream::<u8>(&device, &config, channels, &shared, err_fn)
                 }
                 _ => {
                     Self::build_typed_stream::<f32>(&device, &config, channels, &shared, err_fn)
@@ -833,6 +842,59 @@ fn soft_limit(x: f32) -> f32 {
     }
 }
 
+/// Ensures a 256-byte PulseAudio cookie exists when connecting via `pulseaudio` 0.3.x.
+/// WSLg's PulseAudio server rejects empty (0-byte) cookies during the AUTH handshake,
+/// which otherwise causes `cpal` to fall back to ALSA.
+#[cfg(target_os = "linux")]
+fn ensure_pulse_cookie() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    let socket_exists = std::env::var("PULSE_SERVER")
+        .ok()
+        .and_then(|s| s.strip_prefix("unix:").map(PathBuf::from))
+        .into_iter()
+        .chain(
+            std::env::var("PULSE_RUNTIME_PATH")
+                .ok()
+                .map(|s| PathBuf::from(s).join("pulse/native")),
+        )
+        .chain(
+            std::env::var("XDG_RUNTIME_DIR")
+                .ok()
+                .map(|s| PathBuf::from(s).join("pulse/native")),
+        )
+        .any(|p| p.exists());
+
+    if !socket_exists {
+        return;
+    }
+
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+
+    let has_valid_cookie = std::env::var_os("PULSE_COOKIE")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(std::iter::once(home.join(".config/pulse/cookie")))
+        .chain(std::iter::once(home.join(".pulse-cookie")))
+        .any(|p| fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() >= 256));
+
+    if has_valid_cookie {
+        return;
+    }
+
+    let cookie_path = home.join(".config/pulse/cookie");
+    if let Some(parent) = cookie_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::write(&cookie_path, [0u8; 256]).is_ok() {
+        let _ = fs::set_permissions(&cookie_path, fs::Permissions::from_mode(0o600));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -885,6 +947,18 @@ mod tests {
             let cancelled =
                 decode_audio_file_with_progress(ogg_path, Some(&progress), Some(&cancel));
             assert!(cancelled.is_err());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn audio_engine_initializes_pulseaudio_on_wslg() {
+        if Path::new("/mnt/wslg/PulseServer").exists() {
+            let engine = AudioEngine::new();
+            assert!(
+                engine.has_device(),
+                "expected AudioEngine to connect to WSLg PulseServer"
+            );
         }
     }
 }

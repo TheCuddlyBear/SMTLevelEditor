@@ -5,6 +5,7 @@ use crate::level::{
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::process::Command;
 
 #[derive(Debug, Clone)]
@@ -369,7 +370,16 @@ pub fn reveal_in_explorer(path: &Path) {
             let _ = Command::new("explorer.exe").arg(path).spawn();
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        let target = if path.is_file() {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        };
+        let _ = Command::new("xdg-open").arg(target).spawn();
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = path;
     }
