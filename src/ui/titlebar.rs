@@ -6,12 +6,17 @@ pub const TITLEBAR_HEIGHT: f32 = 34.0;
 #[cfg(not(target_os = "macos"))]
 const CONTROL_BTN_WIDTH: f32 = 44.0;
 
-pub fn render_titlebar(subtitle: Option<(String, bool)>, window: &Window) -> impl IntoElement {
+pub fn render_titlebar(
+    subtitle: Option<(String, bool)>,
+    right_actions: Option<AnyElement>,
+    window: &Window,
+) -> impl IntoElement {
     #[cfg(target_os = "macos")]
     let _ = window;
     #[cfg(not(target_os = "macos"))]
     let is_maximized = window.is_maximized();
     let left_pad = if cfg!(target_os = "macos") { 78.0 } else { 12.0 };
+    let actions_pr = if cfg!(target_os = "macos") { 10.0 } else { 4.0 };
 
     div()
         .id("custom-titlebar")
@@ -39,38 +44,7 @@ pub fn render_titlebar(subtitle: Option<(String, bool)>, window: &Window) -> imp
                 .gap(px(9.0))
                 .overflow_hidden()
                 .window_control_area(WindowControlArea::Drag)
-                // Mini DAW equalizer mark
-                .child(
-                    div()
-                        .w(px(14.0))
-                        .h(px(14.0))
-                        .flex()
-                        .flex_row()
-                        .items_end()
-                        .justify_center()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .w(px(3.0))
-                                .h(px(8.0))
-                                .rounded(px(1.0))
-                                .bg(theme::c(theme::ACCENT_WAVEFORM)),
-                        )
-                        .child(
-                            div()
-                                .w(px(3.0))
-                                .h(px(13.0))
-                                .rounded(px(1.0))
-                                .bg(theme::c(theme::ACCENT_PRIMARY)),
-                        )
-                        .child(
-                            div()
-                                .w(px(3.0))
-                                .h(px(10.0))
-                                .rounded(px(1.0))
-                                .bg(theme::c(theme::ACCENT_NOTE_SELECTED)),
-                        ),
-                )
+                .child(equalizer_mark(14.0))
                 .child(
                     div()
                         .text_xs()
@@ -115,6 +89,20 @@ pub fn render_titlebar(subtitle: Option<(String, bool)>, window: &Window) -> imp
                     )
                 }),
         )
+        // Non-draggable right actions (Update / Settings / About)
+        .when_some(right_actions, |d, actions| {
+            d.child(
+                div()
+                    .h_full()
+                    .flex_shrink_0()
+                    .pr(px(actions_pr))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(actions),
+            )
+        })
         // Right-aligned window controls (macOS uses native traffic lights)
         .when(!cfg!(target_os = "macos"), |d| {
             #[cfg(not(target_os = "macos"))]
@@ -136,6 +124,97 @@ pub fn render_titlebar(subtitle: Option<(String, bool)>, window: &Window) -> imp
                 d
             }
         })
+}
+
+pub fn render_dialog_titlebar(title: impl Into<SharedString>, window: &Window) -> impl IntoElement {
+    let _ = window;
+    let left_pad = if cfg!(target_os = "macos") { 78.0 } else { 12.0 };
+
+    div()
+        .id("dialog-titlebar")
+        .w_full()
+        .h(px(TITLEBAR_HEIGHT))
+        .flex_shrink_0()
+        .bg(theme::c(theme::BG_TITLEBAR))
+        .border_b_1()
+        .border_color(theme::c(theme::BORDER_SUBTLE))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .id("dialog-titlebar-drag")
+                .flex_1()
+                .h_full()
+                .pl(px(left_pad))
+                .pr(px(12.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .overflow_hidden()
+                .window_control_area(WindowControlArea::Drag)
+                .child(equalizer_mark(13.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::c(theme::TEXT_SECONDARY))
+                        .child(title.into()),
+                ),
+        )
+        .when(!cfg!(target_os = "macos"), |d| {
+            #[cfg(not(target_os = "macos"))]
+            {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .h_full()
+                        .flex_shrink_0()
+                        .child(close_button()),
+                )
+            }
+            #[cfg(target_os = "macos")]
+            {
+                d
+            }
+        })
+}
+
+pub fn equalizer_mark(size_px: f32) -> Div {
+    let scale = size_px / 14.0;
+    div()
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex()
+        .flex_row()
+        .items_end()
+        .justify_center()
+        .gap(px(2.0 * scale))
+        .child(
+            div()
+                .w(px(3.0 * scale))
+                .h(px(8.0 * scale))
+                .rounded(px(1.0 * scale))
+                .bg(theme::c(theme::ACCENT_WAVEFORM)),
+        )
+        .child(
+            div()
+                .w(px(3.0 * scale))
+                .h(px(13.0 * scale))
+                .rounded(px(1.0 * scale))
+                .bg(theme::c(theme::ACCENT_PRIMARY)),
+        )
+        .child(
+            div()
+                .w(px(3.0 * scale))
+                .h(px(10.0 * scale))
+                .rounded(px(1.0 * scale))
+                .bg(theme::c(theme::ACCENT_NOTE_SELECTED)),
+        )
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -349,7 +349,7 @@ impl PianoRollView {
             let pitch = self.y_to_pitch(pos.y, grid_top);
             self.store.update(cx, |s, cx| {
                 s.preview_pitch = Some(pitch);
-                s.audio.trigger_preview(pitch);
+                s.audio.trigger_preview_always(pitch);
                 cx.notify();
             });
             self.drag = DragState::AuditionPiano { last_pitch: pitch };
@@ -575,7 +575,7 @@ impl PianoRollView {
                     self.drag = DragState::AuditionPiano { last_pitch: pitch };
                     self.store.update(cx, |s, cx| {
                         s.preview_pitch = Some(pitch);
-                        s.audio.trigger_preview(pitch);
+                        s.audio.trigger_preview_always(pitch);
                         cx.notify();
                     });
                 }

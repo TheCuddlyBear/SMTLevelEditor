@@ -1,11 +1,15 @@
 use crate::audio::{AudioEngine, decode_audio_file_with_progress};
 use crate::level::{SnapDivision, format_timecode, load_level, ms_to_bar_beat};
+use crate::settings::SettingsStore;
 use crate::theme;
+use crate::ui::about_window::AboutWindow;
 use crate::ui::inspector::InspectorView;
 use crate::ui::piano_roll::PianoRollView;
 use crate::ui::project_manager::{ProjectManagerEvent, ProjectManagerView};
+use crate::ui::settings_window::SettingsWindow;
 use crate::ui::store::{EditorStore, EditorTool};
 use crate::ui::titlebar::render_titlebar;
+use crate::updater::{UpdateState, UpdateStore};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::cell::Cell;
@@ -45,9 +49,13 @@ pub struct AppView {
     loading: Option<LoadingState>,
     confirm_leave_dirty: bool,
     store: Entity<EditorStore>,
+    settings_store: Entity<SettingsStore>,
+    update_store: Entity<UpdateStore>,
     project_manager: Entity<ProjectManagerView>,
     piano_roll: Entity<PianoRollView>,
     inspector: Entity<InspectorView>,
+    settings_window: Option<WindowHandle<SettingsWindow>>,
+    about_window: Option<WindowHandle<AboutWindow>>,
     dragging_mixer: Option<MixerChannel>,
     song_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     notes_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -61,14 +69,19 @@ impl Focusable for AppView {
 }
 
 impl AppView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let audio = Arc::new(AudioEngine::new());
-        let store = cx.new(|_| EditorStore::new(audio));
-        let project_manager = cx.new(ProjectManagerView::new);
+        let settings_store = cx.new(|_| SettingsStore::new(Arc::clone(&audio)));
+        let update_store = cx.new(|_| UpdateStore::new());
+        let initial_settings = settings_store.read(cx).settings.clone();
+        let store = cx.new(|_| EditorStore::new(audio, &initial_settings));
+        let project_manager = cx.new(|cx| ProjectManagerView::new(settings_store.clone(), cx));
         let piano_roll = cx.new(|cx| PianoRollView::new(store.clone(), cx));
         let inspector = cx.new(|cx| InspectorView::new(store.clone(), cx));
 
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        cx.observe(&settings_store, |_, _, cx| cx.notify()).detach();
+        cx.observe(&update_store, |_, _, cx| cx.notify()).detach();
 
         cx.subscribe(&project_manager, |this, _, event, cx| match event {
             ProjectManagerEvent::OpenLevel(path) => {
@@ -77,6 +90,26 @@ impl AppView {
         })
         .detach();
 
+        if initial_settings.check_updates_on_startup {
+            let prerelease = initial_settings.include_prereleases;
+            update_store.update(cx, |u, cx| {
+                u.check_for_updates(prerelease, true, cx);
+            });
+        }
+
+        let app_weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_window, cx| {
+            let _ = app_weak.update(cx, |this, cx| {
+                if let Some(handle) = this.settings_window.take() {
+                    let _ = handle.update(cx, |_, win, _| win.remove_window());
+                }
+                if let Some(handle) = this.about_window.take() {
+                    let _ = handle.update(cx, |_, win, _| win.remove_window());
+                }
+            });
+            true
+        });
+
         Self {
             focus_handle: cx.focus_handle(),
             screen: AppScreen::ProjectManager,
@@ -84,14 +117,158 @@ impl AppView {
             loading: None,
             confirm_leave_dirty: false,
             store,
+            settings_store,
+            update_store,
             project_manager,
             piano_roll,
             inspector,
+            settings_window: None,
+            about_window: None,
             dragging_mixer: None,
             song_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             notes_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             metro_slider_bounds: Rc::new(Cell::new(Bounds::default())),
         }
+    }
+
+    fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings_window {
+            if handle.update(cx, |_, win, _| win.activate_window()).is_ok() {
+                return;
+            }
+            self.settings_window = None;
+        }
+        let settings_store = self.settings_store.clone();
+        let editor_store = self.store.clone();
+        let update_store = self.update_store.clone();
+        let bounds = Bounds::centered(None, size(px(640.0), px(600.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(560.0), px(480.0))),
+            window_decorations: Some(WindowDecorations::Client),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Settings".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(12.0), px(10.0))),
+            }),
+            is_resizable: true,
+            ..Default::default()
+        };
+        let task = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| SettingsWindow::new(settings_store, editor_store, update_store, cx));
+            let focus = view.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            view
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(handle) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(prev) = this.settings_window.replace(handle)
+                        && prev != handle
+                    {
+                        let _ = prev.update(cx, |_, win, _| win.remove_window());
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_about(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.about_window {
+            if handle.update(cx, |_, win, _| win.activate_window()).is_ok() {
+                return;
+            }
+            self.about_window = None;
+        }
+        let update_store = self.update_store.clone();
+        let settings_store = self.settings_store.clone();
+        let editor_store = self.store.clone();
+        let bounds = Bounds::centered(None, size(px(460.0), px(520.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(420.0), px(420.0))),
+            window_decorations: Some(WindowDecorations::Client),
+            titlebar: Some(TitlebarOptions {
+                title: Some("About SMT Level Editor".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(12.0), px(10.0))),
+            }),
+            is_resizable: false,
+            ..Default::default()
+        };
+        let task = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| AboutWindow::new(update_store, settings_store, editor_store, cx));
+            let focus = view.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            view
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(handle) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(prev) = this.about_window.replace(handle)
+                        && prev != handle
+                    {
+                        let _ = prev.update(cx, |_, win, _| win.remove_window());
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn render_titlebar_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        let update_badge = match &self.update_store.read(cx).state {
+            UpdateState::Available(rel) => Some((
+                format!("Update {}", rel.tag_name),
+                theme::ca(0xf59e0b2a),
+                theme::c(theme::WARNING),
+            )),
+            UpdateState::Downloading { .. } => Some((
+                "Updating...".to_string(),
+                theme::ca(0x4f8cff2a),
+                theme::c(theme::ACCENT_PRIMARY),
+            )),
+            UpdateState::Installed { .. } => Some((
+                "Restart to Update".to_string(),
+                theme::ca(0x22c55e2a),
+                theme::c(theme::SUCCESS),
+            )),
+            _ => None,
+        };
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .when_some(update_badge, |d, (label, bg, fg)| {
+                d.child(
+                    div()
+                        .id("tb-update-badge")
+                        .h(px(22.0))
+                        .px(px(8.0))
+                        .rounded(px(4.0))
+                        .bg(bg)
+                        .border_1()
+                        .border_color(fg)
+                        .flex()
+                        .items_center()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.open_about(cx)))
+                        .child(label),
+                )
+            })
+            .child(titlebar_action_btn("tb-settings", "Settings").on_click(
+                cx.listener(|this, _, _, cx| this.open_settings(cx)),
+            ))
+            .child(titlebar_action_btn("tb-about", "About").on_click(
+                cx.listener(|this, _, _, cx| this.open_about(cx)),
+            ))
+            .into_any_element()
     }
 
     fn start_loading_level(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -260,12 +437,13 @@ impl AppView {
         let w = f32::from(bounds.size.width).max(1.0);
         let frac = ((f32::from(win_x - bounds.origin.x)) / w).clamp(0.0, 1.0);
         let gain = frac * 1.25;
-        let audio = self.store.read(cx).audio.clone();
-        match ch {
-            MixerChannel::Song => audio.set_song_gain(gain),
-            MixerChannel::Notes => audio.set_notes_gain(gain),
-            MixerChannel::Metronome => audio.set_metronome_gain(gain),
-        }
+        self.settings_store.update(cx, |s, cx| {
+            s.update_live(cx, |cfg| match ch {
+                MixerChannel::Song => cfg.song_volume = gain,
+                MixerChannel::Notes => cfg.notes_volume = gain,
+                MixerChannel::Metronome => cfg.metronome_volume = gain,
+            });
+        });
         cx.notify();
     }
 
@@ -275,6 +453,13 @@ impl AppView {
             && event.keystroke.key == "q"
         {
             cx.quit();
+            cx.stop_propagation();
+            return;
+        }
+        let mods = &event.keystroke.modifiers;
+        let ctrl = mods.control || mods.platform;
+        if ctrl && event.keystroke.key == "," {
+            self.open_settings(cx);
             cx.stop_propagation();
             return;
         }
@@ -288,8 +473,6 @@ impl AppView {
         if self.screen != AppScreen::Editor {
             return;
         }
-        let mods = &event.keystroke.modifiers;
-        let ctrl = mods.control || mods.platform;
         let key = event.keystroke.key.as_str();
 
         if ctrl && key == "s" {
@@ -407,7 +590,11 @@ impl Render for AppView {
                     d.border_1().border_color(theme::c(theme::BORDER))
                 })
                 .on_key_down(cx.listener(Self::on_key_down))
-                .child(render_titlebar(Some(("Projects".to_string(), false)), window))
+                .child(render_titlebar(
+                    Some(("Projects".to_string(), false)),
+                    Some(self.render_titlebar_actions(cx)),
+                    window,
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -472,6 +659,7 @@ impl Render for AppView {
                 .on_key_down(cx.listener(Self::on_key_down))
                 .child(render_titlebar(
                     Some(("Loading Level...".to_string(), false)),
+                    Some(self.render_titlebar_actions(cx)),
                     window,
                 ))
                 .child(
@@ -628,6 +816,7 @@ impl Render for AppView {
         let has_audio_device = store.audio.has_device();
         let (bar, beat, sub) = ms_to_bar_beat(pos_ms - offset_ms as f64, bpm);
 
+        let master_muted = store.audio.master_muted();
         let song_gain = store.audio.song_gain();
         let song_muted = store.audio.song_muted();
         let notes_gain = store.audio.notes_gain();
@@ -659,12 +848,18 @@ impl Render for AppView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.dragging_mixer = None;
+                cx.listener(|this, _, _, cx| {
+                    if this.dragging_mixer.take().is_some() {
+                        this.settings_store.update(cx, |s, cx| s.save_now(cx));
+                    }
                 }),
             )
             // === CUSTOM WINDOW TITLEBAR ===
-            .child(render_titlebar(Some((titlebar_subtitle, dirty)), window))
+            .child(render_titlebar(
+                Some((titlebar_subtitle, dirty)),
+                Some(self.render_titlebar_actions(cx)),
+                window,
+            ))
             // === TOP TOOLBAR ===
             .child(
                 div()
@@ -859,9 +1054,13 @@ impl Render for AppView {
                             .child(
                                 pill_btn("tb-wave", "Wave", show_waveform).on_click(cx.listener(
                                     |this, _, _, cx| {
+                                        let next = !this.store.read(cx).show_waveform;
                                         this.store.update(cx, |s, cx| {
-                                            s.show_waveform = !s.show_waveform;
+                                            s.show_waveform = next;
                                             cx.notify();
+                                        });
+                                        this.settings_store.update(cx, |s, cx| {
+                                            s.update_and_save(cx, |cfg| cfg.show_waveform = next);
                                         });
                                     },
                                 )),
@@ -869,9 +1068,13 @@ impl Render for AppView {
                             .child(
                                 pill_btn("tb-insp", "Inspector", show_inspector).on_click(
                                     cx.listener(|this, _, _, cx| {
+                                        let next = !this.store.read(cx).show_inspector;
                                         this.store.update(cx, |s, cx| {
-                                            s.show_inspector = !s.show_inspector;
+                                            s.show_inspector = next;
                                             cx.notify();
+                                        });
+                                        this.settings_store.update(cx, |s, cx| {
+                                            s.update_and_save(cx, |cfg| cfg.show_inspector = next);
                                         });
                                     }),
                                 ),
@@ -1012,9 +1215,13 @@ impl Render for AppView {
                             .child(
                                 pill_btn("tr-follow", "Follow", follow_playhead).on_click(
                                     cx.listener(|this, _, _, cx| {
+                                        let next = !this.store.read(cx).follow_playhead;
                                         this.store.update(cx, |s, cx| {
-                                            s.follow_playhead = !s.follow_playhead;
+                                            s.follow_playhead = next;
                                             cx.notify();
+                                        });
+                                        this.settings_store.update(cx, |s, cx| {
+                                            s.update_and_save(cx, |cfg| cfg.follow_playhead = next);
                                         });
                                     }),
                                 ),
@@ -1049,6 +1256,28 @@ impl Render for AppView {
                                             .child(format!("Bar {bar}:{beat}.{sub}")),
                                     ),
                             )
+                            .when(master_muted, |d| {
+                                d.child(
+                                    div()
+                                        .id("tr-master-muted")
+                                        .h(px(22.0))
+                                        .px(px(8.0))
+                                        .rounded(px(4.0))
+                                        .bg(theme::ca(0xef444426))
+                                        .border_1()
+                                        .border_color(theme::c(theme::DANGER))
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme::c(theme::DANGER))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_settings(cx);
+                                        }))
+                                        .child("Master Muted"),
+                                )
+                            })
                             .when(!has_audio_device, |d| {
                                 d.child(
                                     div()
@@ -1199,6 +1428,24 @@ impl AppView {
                     ),
             )
     }
+}
+
+fn titlebar_action_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(22.0))
+        .px(px(8.0))
+        .rounded(px(4.0))
+        .hover(|s| s.bg(theme::c(theme::BG_ELEVATED_HOVER)))
+        .flex()
+        .items_center()
+        .text_xs()
+        .text_color(theme::c(theme::TEXT_SECONDARY))
+        .cursor_pointer()
+        .child(label.into())
 }
 
 fn toolbar_btn(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {

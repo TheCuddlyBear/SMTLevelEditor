@@ -1,8 +1,10 @@
 mod audio;
 mod level;
 mod projects;
+mod settings;
 mod theme;
 mod ui;
+mod updater;
 
 use crate::ui::app::AppView;
 use gpui::*;
@@ -23,7 +25,7 @@ fn main() {
         };
 
         cx.open_window(options, |window, cx| {
-            let view = cx.new(AppView::new);
+            let view = cx.new(|cx| AppView::new(window, cx));
             let handle = view.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
             view

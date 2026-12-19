@@ -2,6 +2,7 @@ use crate::projects::{
     ProjectEntry, create_project, default_levels_dir, delete_project, detect_smtgame_levels_dir,
     duplicate_project, reveal_in_explorer, scan_projects, slugify_id,
 };
+use crate::settings::{SettingsEvent, SettingsStore};
 use crate::theme;
 use crate::ui::text_input::{InputMode, TextInput, TextInputEvent};
 use gpui::prelude::FluentBuilder;
@@ -33,10 +34,27 @@ pub struct ProjectManagerView {
 impl EventEmitter<ProjectManagerEvent> for ProjectManagerView {}
 
 impl ProjectManagerView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let active_root = default_levels_dir();
+    pub fn new(settings_store: Entity<SettingsStore>, cx: &mut Context<Self>) -> Self {
+        let configured_dir = settings_store
+            .read(cx)
+            .settings
+            .default_levels_dir
+            .clone()
+            .filter(|d| d.is_dir());
+        let active_root = configured_dir.unwrap_or_else(default_levels_dir);
         let smtgame_dir = detect_smtgame_levels_dir();
         let projects = scan_projects(&active_root);
+
+        cx.subscribe(&settings_store, |this, _, event, cx| {
+            if let SettingsEvent::LevelsDirChanged(maybe_dir) = event {
+                let target = maybe_dir
+                    .clone()
+                    .filter(|d| d.is_dir())
+                    .unwrap_or_else(default_levels_dir);
+                this.switch_root(target, cx);
+            }
+        })
+        .detach();
 
         let search_input = cx.new(|cx| TextInput::new(cx, "Search levels by title, artist, or id...", "", InputMode::Text));
         let new_title = cx.new(|cx| TextInput::new(cx, "My New Song", "", InputMode::Text));

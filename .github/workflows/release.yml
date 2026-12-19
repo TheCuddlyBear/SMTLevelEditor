@@ -89,12 +89,6 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      - name: Run tests
-        run: cargo test --locked --target ${{ matrix.target }}
-
-      - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }}
-
       - name: Determine version
         id: version
         shell: bash
@@ -104,6 +98,16 @@ jobs:
           else
             echo "value=dev-${GITHUB_SHA::7}" >> "${GITHUB_OUTPUT}"
           fi
+
+      - name: Run tests
+        env:
+          APP_VERSION: ${{ steps.version.outputs.value }}
+        run: cargo test --locked --target ${{ matrix.target }}
+
+      - name: Build release binary
+        env:
+          APP_VERSION: ${{ steps.version.outputs.value }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package archive (Unix)
         if: matrix.archive == 'tar.gz'

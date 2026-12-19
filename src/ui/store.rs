@@ -3,6 +3,7 @@ use crate::level::{
     EditorDocument, EditorNote, SnapDivision, ValidationIssue, save_level, snap_chart_ms,
     snap_step_ms, validate_document,
 };
+use crate::settings::AppSettings;
 use anyhow::Result;
 use gpui::*;
 use std::collections::HashSet;
@@ -49,7 +50,7 @@ pub struct EditorStore {
 impl EventEmitter<StoreEvent> for EditorStore {}
 
 impl EditorStore {
-    pub fn new(audio: Arc<AudioEngine>) -> Self {
+    pub fn new(audio: Arc<AudioEngine>, settings: &AppSettings) -> Self {
         Self {
             audio,
             document: None,
@@ -60,10 +61,10 @@ impl EditorStore {
             selected_notes: HashSet::new(),
             clipboard: Vec::new(),
             tool: EditorTool::Draw,
-            snap: SnapDivision::Eighth,
-            show_waveform: true,
-            show_inspector: true,
-            follow_playhead: true,
+            snap: settings.default_snap,
+            show_waveform: settings.show_waveform,
+            show_inspector: settings.show_inspector,
+            follow_playhead: settings.follow_playhead,
             status_message: None,
             preview_pitch: None,
         }

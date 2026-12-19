@@ -318,12 +318,16 @@ struct AudioSharedState {
     playing: AtomicBool,
     playhead_sample: AtomicI64,
     song_duration_ms: AtomicU64,
+    master_gain_bits: AtomicU32,
+    master_muted: AtomicBool,
     song_gain_bits: AtomicU32,
     song_muted: AtomicBool,
     notes_gain_bits: AtomicU32,
     notes_muted: AtomicBool,
     metronome_enabled: AtomicBool,
     metronome_gain_bits: AtomicU32,
+    preview_gain_bits: AtomicU32,
+    audition_on_edit: AtomicBool,
     song: RwLock<Option<Arc<DecodedAudio>>>,
     chart: RwLock<Arc<SynthChartSnapshot>>,
     preview_queue: Mutex<Vec<i32>>,
@@ -336,16 +340,25 @@ impl AudioSharedState {
             playing: AtomicBool::new(false),
             playhead_sample: AtomicI64::new(0),
             song_duration_ms: AtomicU64::new(0),
+            master_gain_bits: AtomicU32::new(1.0f32.to_bits()),
+            master_muted: AtomicBool::new(false),
             song_gain_bits: AtomicU32::new(0.85f32.to_bits()),
             song_muted: AtomicBool::new(false),
             notes_gain_bits: AtomicU32::new(0.85f32.to_bits()),
             notes_muted: AtomicBool::new(false),
             metronome_enabled: AtomicBool::new(false),
             metronome_gain_bits: AtomicU32::new(0.55f32.to_bits()),
+            preview_gain_bits: AtomicU32::new(1.0f32.to_bits()),
+            audition_on_edit: AtomicBool::new(true),
             song: RwLock::new(None),
             chart: RwLock::new(Arc::new(SynthChartSnapshot::default())),
             preview_queue: Mutex::new(Vec::with_capacity(16)),
         }
+    }
+
+    #[inline]
+    fn master_gain(&self) -> f32 {
+        f32::from_bits(self.master_gain_bits.load(Ordering::Relaxed))
     }
 
     #[inline]
@@ -361,6 +374,11 @@ impl AudioSharedState {
     #[inline]
     fn metronome_gain(&self) -> f32 {
         f32::from_bits(self.metronome_gain_bits.load(Ordering::Relaxed))
+    }
+
+    #[inline]
+    fn preview_gain(&self) -> f32 {
+        f32::from_bits(self.preview_gain_bits.load(Ordering::Relaxed))
     }
 }
 
@@ -492,6 +510,11 @@ impl AudioEngine {
                 let song_opt = song_guard.as_ref().and_then(|g| g.as_ref());
                 let chart_opt = chart_guard.as_ref().map(|g| g.as_ref());
 
+                let master_gain = if state.master_muted.load(Ordering::Relaxed) {
+                    0.0
+                } else {
+                    state.master_gain()
+                };
                 let song_gain = if state.song_muted.load(Ordering::Relaxed) {
                     0.0
                 } else {
@@ -504,6 +527,7 @@ impl AudioEngine {
                 };
                 let metro_on = state.metronome_enabled.load(Ordering::Relaxed);
                 let metro_gain = state.metronome_gain();
+                let preview_gain = state.preview_gain();
 
                 let song_end_sample = song_opt
                     .map(|s| ((s.total_frames() as f64 / s.sample_rate.max(1) as f64) * output_sr).round() as i64)
@@ -623,12 +647,13 @@ impl AudioEngine {
                             v.active = false;
                         }
                     }
+                    preview_mix *= preview_gain;
                     left += preview_mix;
                     right += preview_mix;
 
-                    // Soft clip limiter
-                    left = soft_limit(left);
-                    right = soft_limit(right);
+                    // Master volume & soft clip limiter
+                    left = soft_limit(left * master_gain);
+                    right = soft_limit(right * master_gain);
 
                     if channels == 1 {
                         frame[0] = T::from_sample((left + right) * 0.5);
@@ -766,6 +791,13 @@ impl AudioEngine {
     }
 
     pub fn trigger_preview(&self, pitch: i32) {
+        if !self.audition_on_edit() {
+            return;
+        }
+        self.trigger_preview_always(pitch);
+    }
+
+    pub fn trigger_preview_always(&self, pitch: i32) {
         if !(0..=127).contains(&pitch) {
             return;
         }
@@ -774,6 +806,46 @@ impl AudioEngine {
                 queue.push(pitch);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub fn master_gain(&self) -> f32 {
+        self.shared.master_gain()
+    }
+
+    pub fn set_master_gain(&self, gain: f32) {
+        self.shared
+            .master_gain_bits
+            .store(gain.clamp(0.0, 1.5).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn master_muted(&self) -> bool {
+        self.shared.master_muted.load(Ordering::Relaxed)
+    }
+
+    pub fn set_master_muted(&self, muted: bool) {
+        self.shared.master_muted.store(muted, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub fn preview_gain(&self) -> f32 {
+        self.shared.preview_gain()
+    }
+
+    pub fn set_preview_gain(&self, gain: f32) {
+        self.shared
+            .preview_gain_bits
+            .store(gain.clamp(0.0, 1.5).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn audition_on_edit(&self) -> bool {
+        self.shared.audition_on_edit.load(Ordering::Relaxed)
+    }
+
+    pub fn set_audition_on_edit(&self, enabled: bool) {
+        self.shared
+            .audition_on_edit
+            .store(enabled, Ordering::Relaxed);
     }
 
     pub fn song_gain(&self) -> f32 {
@@ -950,6 +1022,50 @@ mod tests {
                 decode_audio_file_with_progress(ogg_path, Some(&progress), Some(&cancel));
             assert!(cancelled.is_err());
         }
+    }
+
+    #[test]
+    fn master_and_preview_gain_clamping_and_audition_toggle() {
+        let shared = Arc::new(AudioSharedState::new(48_000));
+        let engine = AudioEngine {
+            shared: Arc::clone(&shared),
+            _stream: None,
+            has_device: false,
+            fallback_clock: Mutex::new(FallbackClock::default()),
+        };
+
+        assert!((engine.master_gain() - 1.0).abs() < f32::EPSILON);
+        assert!(!engine.master_muted());
+        assert!((engine.preview_gain() - 1.0).abs() < f32::EPSILON);
+        assert!(engine.audition_on_edit());
+
+        engine.set_master_gain(2.5);
+        assert!((engine.master_gain() - 1.5).abs() < f32::EPSILON);
+        engine.set_master_gain(-0.5);
+        assert!((engine.master_gain() - 0.0).abs() < f32::EPSILON);
+        engine.set_master_muted(true);
+        assert!(engine.master_muted());
+
+        engine.set_preview_gain(2.0);
+        assert!((engine.preview_gain() - 1.5).abs() < f32::EPSILON);
+        engine.set_preview_gain(-1.0);
+        assert!((engine.preview_gain() - 0.0).abs() < f32::EPSILON);
+
+        // With audition_on_edit disabled, trigger_preview skips while trigger_preview_always queues.
+        engine.set_audition_on_edit(false);
+        engine.trigger_preview(60);
+        assert!(shared.preview_queue.lock().unwrap().is_empty());
+
+        engine.trigger_preview_always(72);
+        assert_eq!(shared.preview_queue.lock().unwrap().as_slice(), &[72]);
+
+        // Out-of-range pitches are ignored even with trigger_preview_always.
+        engine.trigger_preview_always(200);
+        assert_eq!(shared.preview_queue.lock().unwrap().as_slice(), &[72]);
+
+        engine.set_audition_on_edit(true);
+        engine.trigger_preview(64);
+        assert_eq!(shared.preview_queue.lock().unwrap().as_slice(), &[72, 64]);
     }
 
     #[cfg(target_os = "linux")]

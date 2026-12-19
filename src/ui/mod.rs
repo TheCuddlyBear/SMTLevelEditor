@@ -1,7 +1,9 @@
+pub mod about_window;
 pub mod app;
 pub mod inspector;
 pub mod piano_roll;
 pub mod project_manager;
+pub mod settings_window;
 pub mod store;
 pub mod text_input;
 pub mod titlebar;
