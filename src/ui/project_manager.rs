@@ -1,3 +1,4 @@
+use crate::level::{MAX_DIFFICULTY, MIN_DIFFICULTY};
 use crate::projects::{
     ProjectEntry, create_project, default_levels_dir, delete_project, detect_smtgame_levels_dir,
     duplicate_project, reveal_in_explorer, scan_projects, slugify_id,
@@ -24,6 +25,7 @@ pub struct ProjectManagerView {
     new_artist: Entity<TextInput>,
     new_id: Entity<TextInput>,
     new_bpm: Entity<TextInput>,
+    new_difficulty: Option<i32>,
     id_edited_manually: bool,
     syncing_id: bool,
     picked_audio: Option<PathBuf>,
@@ -97,6 +99,7 @@ impl ProjectManagerView {
             new_artist,
             new_id,
             new_bpm,
+            new_difficulty: None,
             id_edited_manually: false,
             syncing_id: false,
             picked_audio: None,
@@ -195,11 +198,13 @@ impl ProjectManagerView {
             &artist,
             &id,
             bpm,
+            self.new_difficulty,
             self.picked_audio.as_deref(),
         ) {
             Ok(level_path) => {
                 self.show_create = false;
                 self.picked_audio = None;
+                self.new_difficulty = None;
                 self.id_edited_manually = false;
                 self.new_title.update(cx, |i, cx| i.set_value("", cx));
                 self.new_artist.update(cx, |i, cx| i.set_value("", cx));
@@ -461,6 +466,92 @@ impl Render for ProjectManagerView {
                                 .flex()
                                 .flex_row()
                                 .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::c(theme::TEXT_MUTED))
+                                        .child("Difficulty (1–8, optional)"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .id("pm-diff-none")
+                                                .w(px(28.0))
+                                                .h(px(26.0))
+                                                .rounded(px(5.0))
+                                                .bg(if self.new_difficulty.is_none() {
+                                                    theme::c(theme::ACCENT_PRIMARY)
+                                                } else {
+                                                    theme::c(theme::BG_ELEVATED)
+                                                })
+                                                .border_1()
+                                                .border_color(if self.new_difficulty.is_none() {
+                                                    theme::c(theme::ACCENT_PRIMARY)
+                                                } else {
+                                                    theme::c(theme::BORDER)
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_xs()
+                                                .text_color(if self.new_difficulty.is_none() {
+                                                    rgb(0xffffff)
+                                                } else {
+                                                    theme::c(theme::TEXT_SECONDARY)
+                                                })
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.new_difficulty = None;
+                                                    cx.notify();
+                                                }))
+                                                .child("—"),
+                                        )
+                                        .children((MIN_DIFFICULTY..=MAX_DIFFICULTY).map(|n| {
+                                            let active = self.new_difficulty == Some(n);
+                                            div()
+                                                .id(("pm-diff-val", n as usize))
+                                                .w(px(28.0))
+                                                .h(px(26.0))
+                                                .rounded(px(5.0))
+                                                .bg(if active {
+                                                    theme::c(theme::ACCENT_PRIMARY)
+                                                } else {
+                                                    theme::c(theme::BG_ELEVATED)
+                                                })
+                                                .border_1()
+                                                .border_color(if active {
+                                                    theme::c(theme::ACCENT_PRIMARY)
+                                                } else {
+                                                    theme::c(theme::BORDER)
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_xs()
+                                                .text_color(if active {
+                                                    rgb(0xffffff)
+                                                } else {
+                                                    theme::c(theme::TEXT_SECONDARY)
+                                                })
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.new_difficulty = Some(n);
+                                                    cx.notify();
+                                                }))
+                                                .child(n.to_string())
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
                                 .justify_between()
                                 .gap(px(12.0))
                                 .child(
@@ -588,6 +679,7 @@ impl ProjectManagerView {
             format!("folder: {}", entry.folder_name)
         };
         let version_badge = entry.definition.as_ref().map(|d| d.format_version);
+        let difficulty_badge = entry.definition.as_ref().and_then(|d| d.difficulty);
 
         let title = entry.display_title().to_string();
         let artist = entry.display_artist().to_string();
@@ -646,6 +738,18 @@ impl ProjectManagerView {
                                             theme::c(theme::TEXT_MUTED)
                                         })
                                         .child(format!("v{ver}")),
+                                )
+                            })
+                            .when_some(difficulty_badge, |d, diff| {
+                                d.child(
+                                    div()
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .bg(theme::ca(0xf59e0b22))
+                                        .text_xs()
+                                        .text_color(theme::c(theme::WARNING))
+                                        .child(format!("Diff {diff}/{MAX_DIFFICULTY}")),
                                 )
                             })
                             .child(

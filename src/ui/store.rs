@@ -1,7 +1,7 @@
 use crate::audio::{AudioEngine, DecodedAudio, decode_audio_file};
 use crate::level::{
-    CURRENT_FORMAT_VERSION, EditorDocument, EditorNote, LevelNote, SnapDivision, ValidationIssue,
-    save_level, snap_chart_ms, snap_step_ms, validate_document,
+    EditorDocument, EditorNote, LevelNote, MAX_DIFFICULTY, MIN_DIFFICULTY, SnapDivision,
+    ValidationIssue, save_level, snap_chart_ms, snap_step_ms, validate_document,
 };
 use crate::midi::MidiImportMode;
 use crate::settings::AppSettings;
@@ -509,6 +509,33 @@ impl EditorStore {
         cx.notify();
     }
 
+    pub fn set_difficulty(&mut self, difficulty: Option<i32>, cx: &mut Context<Self>) {
+        let clamped = difficulty.map(|d| d.clamp(MIN_DIFFICULTY, MAX_DIFFICULTY));
+        let Some(doc) = &mut self.document else {
+            return;
+        };
+        if doc.metadata.difficulty == clamped {
+            return;
+        }
+        doc.push_undo();
+        doc.metadata.difficulty = clamped;
+        doc.dirty = true;
+        let upgraded = if clamped.is_some() && doc.metadata.format_version < 3 {
+            doc.metadata.format_version = 3;
+            true
+        } else {
+            false
+        };
+        let status = match (clamped, upgraded) {
+            (Some(d), true) => format!("Difficulty set to {d}/8 (upgraded format to v3)"),
+            (Some(d), false) => format!("Difficulty set to {d}/8"),
+            (None, _) => "Cleared difficulty rating".to_string(),
+        };
+        self.set_status(status, false, cx);
+        cx.emit(StoreEvent::DocumentMutated);
+        cx.notify();
+    }
+
     pub fn import_notes(
         &mut self,
         notes: Vec<LevelNote>,
@@ -551,8 +578,8 @@ impl EditorStore {
             self.selected_notes.insert(uid);
         }
 
-        if has_lyrics && doc.metadata.format_version < CURRENT_FORMAT_VERSION {
-            doc.metadata.format_version = CURRENT_FORMAT_VERSION;
+        if has_lyrics && doc.metadata.format_version < 2 {
+            doc.metadata.format_version = 2;
         }
         if let Some(bpm) = new_bpm {
             doc.metadata.bpm = bpm.clamp(1, 999);
@@ -560,12 +587,13 @@ impl EditorStore {
 
         doc.sort_notes();
         doc.dirty = true;
+        let ver = doc.metadata.format_version;
         self.sync_audio_chart();
 
         let status = if new_bpm.is_some() && has_lyrics {
-            format!("Imported {count} note(s) + lyrics from {source_summary} (v2, BPM updated)")
+            format!("Imported {count} note(s) + lyrics from {source_summary} (v{ver}, BPM updated)")
         } else if has_lyrics {
-            format!("Imported {count} note(s) + lyrics from {source_summary} (v2)")
+            format!("Imported {count} note(s) + lyrics from {source_summary} (v{ver})")
         } else if new_bpm.is_some() {
             format!("Imported {count} note(s) from {source_summary} (BPM updated)")
         } else {

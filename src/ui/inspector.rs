@@ -1,4 +1,6 @@
-use crate::level::{IssueSeverity, format_timecode, midi_note_name};
+use crate::level::{
+    IssueSeverity, MAX_DIFFICULTY, MIN_DIFFICULTY, format_timecode, midi_note_name,
+};
 use crate::projects::replace_project_audio;
 use crate::theme;
 use crate::ui::store::{EditorStore, StoreEvent};
@@ -447,6 +449,7 @@ impl Render for InspectorView {
 
         let issues = store.validation_issues();
         let format_version = doc.metadata.format_version;
+        let difficulty = doc.metadata.difficulty;
         let audio_file = doc.metadata.audio_file.clone();
         let decoded = store.decoded_audio.clone();
         let audio_err = store.audio_load_error.clone();
@@ -508,7 +511,7 @@ impl Render for InspectorView {
                                             })),
                                     )
                                     .child(
-                                        small_btn("fmt-v2", "v2 (lyrics)")
+                                        small_btn("fmt-v2", "v2")
                                             .h(px(24.0))
                                             .bg(if format_version == 2 {
                                                 theme::c(theme::ACCENT_PRIMARY)
@@ -524,7 +527,140 @@ impl Render for InspectorView {
                                                 this.store
                                                     .update(cx, |s, cx| s.set_format_version(2, cx));
                                             })),
+                                    )
+                                    .child(
+                                        small_btn("fmt-v3", "v3")
+                                            .h(px(24.0))
+                                            .bg(if format_version == 3 {
+                                                theme::c(theme::ACCENT_PRIMARY)
+                                            } else {
+                                                theme::c(theme::BG_PANEL)
+                                            })
+                                            .text_color(if format_version == 3 {
+                                                rgb(0xffffff)
+                                            } else {
+                                                theme::c(theme::TEXT_SECONDARY)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.store
+                                                    .update(cx, |s, cx| s.set_format_version(3, cx));
+                                            })),
                                     ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(label_text("Difficulty (v3)"))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(if difficulty.is_some() {
+                                                theme::c(theme::TEXT_PRIMARY)
+                                            } else {
+                                                theme::c(theme::TEXT_MUTED)
+                                            })
+                                            .child(match difficulty {
+                                                Some(d) => format!("{d} / {MAX_DIFFICULTY}"),
+                                                None => "Unset".to_string(),
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .id("diff-none")
+                                            .flex_1()
+                                            .h(px(24.0))
+                                            .rounded(px(5.0))
+                                            .bg(if difficulty.is_none() {
+                                                theme::c(theme::ACCENT_PRIMARY)
+                                            } else {
+                                                theme::c(theme::BG_PANEL)
+                                            })
+                                            .hover(|s| {
+                                                if difficulty.is_none() {
+                                                    s
+                                                } else {
+                                                    s.bg(theme::c(theme::BG_ELEVATED_HOVER))
+                                                }
+                                            })
+                                            .border_1()
+                                            .border_color(if difficulty.is_none() {
+                                                theme::c(theme::ACCENT_PRIMARY)
+                                            } else {
+                                                theme::c(theme::BORDER)
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_xs()
+                                            .text_color(if difficulty.is_none() {
+                                                rgb(0xffffff)
+                                            } else {
+                                                theme::c(theme::TEXT_SECONDARY)
+                                            })
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.store
+                                                    .update(cx, |s, cx| s.set_difficulty(None, cx));
+                                            }))
+                                            .child("—"),
+                                    )
+                                    .children((MIN_DIFFICULTY..=MAX_DIFFICULTY).map(|n| {
+                                        let active = difficulty == Some(n);
+                                        div()
+                                            .id(("diff-val", n as usize))
+                                            .flex_1()
+                                            .h(px(24.0))
+                                            .rounded(px(5.0))
+                                            .bg(if active {
+                                                theme::c(theme::ACCENT_PRIMARY)
+                                            } else {
+                                                theme::c(theme::BG_PANEL)
+                                            })
+                                            .hover(|s| {
+                                                if active {
+                                                    s
+                                                } else {
+                                                    s.bg(theme::c(theme::BG_ELEVATED_HOVER))
+                                                }
+                                            })
+                                            .border_1()
+                                            .border_color(if active {
+                                                theme::c(theme::ACCENT_PRIMARY)
+                                            } else {
+                                                theme::c(theme::BORDER)
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_xs()
+                                            .text_color(if active {
+                                                rgb(0xffffff)
+                                            } else {
+                                                theme::c(theme::TEXT_SECONDARY)
+                                            })
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.store.update(cx, |s, cx| {
+                                                    s.set_difficulty(Some(n), cx)
+                                                });
+                                            }))
+                                            .child(n.to_string())
+                                    })),
                             ),
                     )
                     .child(
@@ -717,7 +853,7 @@ impl Render for InspectorView {
                             .child(div().flex_1().child(field_row("Onset (ms)", self.note_onset_input.clone())))
                             .child(div().flex_1().child(field_row("Offset (ms)", self.note_offset_input.clone()))),
                     )
-                    .child(field_row("Lyric (v2)", self.note_lyric_input.clone()))
+                    .child(field_row("Lyric (v2+)", self.note_lyric_input.clone()))
                     .child(
                         small_btn("del-note", "Delete Note")
                             .w_full()

@@ -888,7 +888,7 @@ impl Render for MidiImportWindow {
                                             opt_pill(
                                                 "midi-opt-lyrics",
                                                 format!(
-                                                    "Import lyrics (v2, {selected_lyric_count})"
+                                                    "Import lyrics (v2+, {selected_lyric_count})"
                                                 ),
                                                 self.import_lyrics,
                                             )

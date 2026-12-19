@@ -1,6 +1,6 @@
 use crate::level::{
-    CURRENT_FORMAT_VERSION, IssueSeverity, LevelDefinition, ValidationIssue, load_level_definition,
-    validate_definition,
+    CURRENT_FORMAT_VERSION, IssueSeverity, LevelDefinition, MAX_DIFFICULTY, MIN_DIFFICULTY,
+    ValidationIssue, load_level_definition, validate_definition,
 };
 use anyhow::{Context, Result, bail};
 use std::fs;
@@ -233,6 +233,7 @@ pub fn create_project(
     artist: &str,
     id: &str,
     bpm: i32,
+    difficulty: Option<i32>,
     source_audio: Option<&Path>,
 ) -> Result<PathBuf> {
     fs::create_dir_all(root)
@@ -292,6 +293,7 @@ pub fn create_project(
         title: clean_title.to_string(),
         artist: clean_artist.to_string(),
         bpm: bpm.max(1),
+        difficulty: difficulty.map(|d| d.clamp(MIN_DIFFICULTY, MAX_DIFFICULTY)),
         audio_file,
         audio_offset_ms: 0,
         notes: Vec::new(),
@@ -445,6 +447,7 @@ mod tests {
             "Test Artist",
             "",
             128,
+            Some(4),
             Some(&src_audio),
         )
         .unwrap();
@@ -457,6 +460,9 @@ mod tests {
         assert_eq!(scanned.len(), 1);
         assert_eq!(scanned[0].display_title(), "My Cool Song!");
         assert_eq!(scanned[0].error_count(), 0);
+        let created_def = scanned[0].definition.as_ref().unwrap();
+        assert_eq!(created_def.format_version, 3);
+        assert_eq!(created_def.difficulty, Some(4));
 
         let dup_path = duplicate_project(&scanned[0], &projects_root).unwrap();
         assert!(dup_path.exists());

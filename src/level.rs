@@ -4,7 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const MIN_FORMAT_VERSION: i32 = 1;
-pub const CURRENT_FORMAT_VERSION: i32 = 2;
+pub const CURRENT_FORMAT_VERSION: i32 = 3;
+pub const MIN_DIFFICULTY: i32 = 1;
+pub const MAX_DIFFICULTY: i32 = 8;
 pub const MAX_HISTORY: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -15,6 +17,8 @@ pub struct LevelDefinition {
     pub title: String,
     pub artist: String,
     pub bpm: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difficulty: Option<i32>,
     pub audio_file: String,
     #[serde(default)]
     pub audio_offset_ms: i32,
@@ -38,6 +42,7 @@ pub struct LevelMetadata {
     pub title: String,
     pub artist: String,
     pub bpm: i32,
+    pub difficulty: Option<i32>,
     pub audio_file: String,
     pub audio_offset_ms: i32,
 }
@@ -140,6 +145,7 @@ impl EditorDocument {
                 title: def.title,
                 artist: def.artist,
                 bpm: def.bpm,
+                difficulty: def.difficulty,
                 audio_file: def.audio_file,
                 audio_offset_ms: def.audio_offset_ms,
             },
@@ -228,6 +234,7 @@ impl EditorDocument {
             title: self.metadata.title.trim().to_string(),
             artist: self.metadata.artist.trim().to_string(),
             bpm: self.metadata.bpm,
+            difficulty: self.metadata.difficulty,
             audio_file: self.metadata.audio_file.trim().replace('\\', "/"),
             audio_offset_ms: self.metadata.audio_offset_ms,
             notes: sorted_notes,
@@ -316,6 +323,24 @@ pub fn validate_definition(def: &LevelDefinition, level_dir: &Path) -> Vec<Valid
         });
     }
 
+    if let Some(difficulty) = def.difficulty {
+        if def.format_version < 3 {
+            issues.push(ValidationIssue {
+                severity: IssueSeverity::Error,
+                message: "difficulty requires formatVersion 3.".to_string(),
+            });
+        }
+        if !(MIN_DIFFICULTY..=MAX_DIFFICULTY).contains(&difficulty) {
+            issues.push(ValidationIssue {
+                severity: IssueSeverity::Error,
+                message: format!(
+                    "difficulty {} must be between {} and {}.",
+                    difficulty, MIN_DIFFICULTY, MAX_DIFFICULTY
+                ),
+            });
+        }
+    }
+
     let audio_trimmed = def.audio_file.trim();
     if audio_trimmed.is_empty() {
         issues.push(ValidationIssue {
@@ -378,11 +403,11 @@ pub fn validate_definition(def: &LevelDefinition, level_dir: &Path) -> Vec<Valid
             });
         }
         if let Some(lyric) = &note.lyric {
-            if def.format_version == 1 {
+            if def.format_version < 2 {
                 issues.push(ValidationIssue {
                     severity: IssueSeverity::Error,
                     message: format!(
-                        "Note #{} has a lyric, which requires formatVersion 2.",
+                        "Note #{} has a lyric, which requires formatVersion 2 or higher.",
                         idx + 1
                     ),
                 });
@@ -423,6 +448,7 @@ pub fn validate_document(doc: &EditorDocument) -> Vec<ValidationIssue> {
         title: doc.metadata.title.clone(),
         artist: doc.metadata.artist.clone(),
         bpm: doc.metadata.bpm,
+        difficulty: doc.metadata.difficulty,
         audio_file: doc.metadata.audio_file.clone(),
         audio_offset_ms: doc.metadata.audio_offset_ms,
         notes: doc
@@ -627,6 +653,7 @@ mod tests {
             title: "Test Song".into(),
             artist: "Tester".into(),
             bpm: 120,
+            difficulty: None,
             audio_file: "song.ogg".into(),
             audio_offset_ms: -25,
             notes: vec![
@@ -680,6 +707,7 @@ mod tests {
             title: "Lyrics Test".into(),
             artist: "Singer".into(),
             bpm: 120,
+            difficulty: None,
             audio_file: "song.ogg".into(),
             audio_offset_ms: 0,
             notes: vec![
@@ -725,9 +753,103 @@ mod tests {
         assert!(issues.iter().any(|i| i.message.contains("whitespace-only")));
         assert!(issues.iter().any(|i| i.message.contains("single line")));
 
-        bad.format_version = 3;
-        let v3_issues = validate_definition(&bad, &dir);
-        assert!(v3_issues.iter().any(|i| i.message.contains("Unsupported formatVersion 3")));
+        bad.format_version = 4;
+        let v4_issues = validate_definition(&bad, &dir);
+        assert!(v4_issues.iter().any(|i| i.message.contains("Unsupported formatVersion 4")));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v3_difficulty_roundtrip_and_validation() {
+        let dir = std::env::temp_dir().join("smt_level_v3_difficulty_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("song.ogg"), b"dummy").unwrap();
+        let path = dir.join("level.json");
+
+        let def = LevelDefinition {
+            format_version: 3,
+            id: "diff-test".into(),
+            title: "Difficulty Test".into(),
+            artist: "Charter".into(),
+            bpm: 128,
+            difficulty: Some(5),
+            audio_file: "song.ogg".into(),
+            audio_offset_ms: 0,
+            notes: vec![LevelNote {
+                onset_ms: 250,
+                offset_ms: 500,
+                pitch: 64,
+                lyric: Some("Hey".into()),
+            }],
+        };
+        assert!(validate_definition(&def, &dir).is_empty());
+
+        let doc = EditorDocument::from_definition(path.clone(), def.clone()).unwrap();
+        save_level(&doc).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"formatVersion\": 3"));
+        assert!(text.contains("\"difficulty\": 5"));
+        assert!(text.contains("\"lyric\": \"Hey\""));
+
+        let reloaded = load_level(&path).unwrap();
+        assert_eq!(reloaded.metadata.format_version, 3);
+        assert_eq!(reloaded.metadata.difficulty, Some(5));
+        assert_eq!(reloaded.notes[0].lyric.as_deref(), Some("Hey"));
+
+        // Optional difficulty omitted when None
+        let mut unrated = def.clone();
+        unrated.difficulty = None;
+        assert!(validate_definition(&unrated, &dir).is_empty());
+        let unrated_doc = EditorDocument::from_definition(path.clone(), unrated).unwrap();
+        save_level(&unrated_doc).unwrap();
+        let unrated_text = fs::read_to_string(&path).unwrap();
+        assert!(!unrated_text.contains("\"difficulty\""));
+
+        // Boundaries 1 and 8 are valid; 0 and 9 are invalid
+        let mut boundary = def.clone();
+        boundary.difficulty = Some(1);
+        assert!(validate_definition(&boundary, &dir).is_empty());
+        boundary.difficulty = Some(8);
+        assert!(validate_definition(&boundary, &dir).is_empty());
+
+        boundary.difficulty = Some(0);
+        assert!(
+            validate_definition(&boundary, &dir)
+                .iter()
+                .any(|i| i.severity == IssueSeverity::Error && i.message.contains("between 1 and 8"))
+        );
+        boundary.difficulty = Some(9);
+        assert!(
+            validate_definition(&boundary, &dir)
+                .iter()
+                .any(|i| i.severity == IssueSeverity::Error && i.message.contains("between 1 and 8"))
+        );
+
+        // Difficulty rejected in v1 and v2
+        let mut wrong_ver = def.clone();
+        wrong_ver.difficulty = Some(4);
+        wrong_ver.format_version = 1;
+        wrong_ver.notes.clear();
+        assert!(
+            validate_definition(&wrong_ver, &dir)
+                .iter()
+                .any(|i| i.severity == IssueSeverity::Error && i.message.contains("formatVersion 3"))
+        );
+        wrong_ver.format_version = 2;
+        assert!(
+            validate_definition(&wrong_ver, &dir)
+                .iter()
+                .any(|i| i.severity == IssueSeverity::Error && i.message.contains("formatVersion 3"))
+        );
+
+        // Unsupported formatVersion 4 rejected by loader
+        let mut v4 = def;
+        v4.format_version = 4;
+        let v4_json = serde_json::to_string_pretty(&v4).unwrap();
+        fs::write(&path, v4_json).unwrap();
+        assert!(load_level_definition(&path).is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -746,6 +868,7 @@ mod tests {
             title: "Sort Test".into(),
             artist: "Artist".into(),
             bpm: 140,
+            difficulty: None,
             audio_file: "song.ogg".into(),
             audio_offset_ms: 15,
             notes: vec![
