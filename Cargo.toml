@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 gpui = "0.3.0"
-gpui_platform = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 cpal = "0.18.2"
 symphonia = { version = "0.6.1", features = ["ogg", "vorbis", "mp3", "wav", "flac", "pcm", "isomp4", "aac"] }
 serde = { version = "1", features = ["derive"] }
