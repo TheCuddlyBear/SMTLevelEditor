@@ -45,12 +45,12 @@ jobs:
             target: x86_64-apple-darwin
             platform: macos-x86_64
             ext: ""
-            archive: tar.gz
+            archive: dmg
           - os: macos-15
             target: aarch64-apple-darwin
             platform: macos-arm64
             ext: ""
-            archive: tar.gz
+            archive: dmg
 
     steps:
       - name: Checkout repository
@@ -118,7 +118,91 @@ jobs:
           mkdir -p "dist" "${STAGE}"
           cp "target/${{ matrix.target }}/release/${APP_NAME}${{ matrix.ext }}" "${STAGE}/"
           chmod +x "${STAGE}/${APP_NAME}${{ matrix.ext }}"
+          cp "assets/icon.png" "${STAGE}/${APP_NAME}.png"
+          cp "assets/linux/${APP_NAME}.desktop" "${STAGE}/${APP_NAME}.desktop"
           tar -czf "dist/${STAGE}.tar.gz" "${STAGE}"
+
+      - name: Package DMG (macOS)
+        if: matrix.archive == 'dmg'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.value }}"
+          PLIST_VERSION="${VERSION#v}"
+          if ! [[ "${PLIST_VERSION}" =~ ^[0-9] ]]; then
+            PLIST_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
+
+          STAGE="${APP_NAME}-${VERSION}-${{ matrix.platform }}"
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "${WORK_DIR}"' EXIT
+
+          DMG_STAGE="${WORK_DIR}/dmg-root"
+          APP_BUNDLE="${DMG_STAGE}/SMT Level Editor.app"
+          ICONSET_DIR="${WORK_DIR}/AppIcon.iconset"
+
+          mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources" "${ICONSET_DIR}"
+          cp "target/${{ matrix.target }}/release/${APP_NAME}${{ matrix.ext }}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
+          chmod +x "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
+
+          sips -z 16 16     assets/icon.png --out "${ICONSET_DIR}/icon_16x16.png" >/dev/null
+          sips -z 32 32     assets/icon.png --out "${ICONSET_DIR}/icon_16x16@2x.png" >/dev/null
+          sips -z 32 32     assets/icon.png --out "${ICONSET_DIR}/icon_32x32.png" >/dev/null
+          sips -z 64 64     assets/icon.png --out "${ICONSET_DIR}/icon_32x32@2x.png" >/dev/null
+          sips -z 128 128   assets/icon.png --out "${ICONSET_DIR}/icon_128x128.png" >/dev/null
+          sips -z 256 256   assets/icon.png --out "${ICONSET_DIR}/icon_128x128@2x.png" >/dev/null
+          sips -z 256 256   assets/icon.png --out "${ICONSET_DIR}/icon_256x256.png" >/dev/null
+          sips -z 512 512   assets/icon.png --out "${ICONSET_DIR}/icon_256x256@2x.png" >/dev/null
+          sips -z 512 512   assets/icon.png --out "${ICONSET_DIR}/icon_512x512.png" >/dev/null
+          sips -z 1024 1024 assets/icon.png --out "${ICONSET_DIR}/icon_512x512@2x.png" >/dev/null
+          iconutil -c icns "${ICONSET_DIR}" -o "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
+
+          cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDisplayName</key>
+            <string>SMT Level Editor</string>
+            <key>CFBundleExecutable</key>
+            <string>${APP_NAME}</string>
+            <key>CFBundleIconFile</key>
+            <string>AppIcon</string>
+            <key>CFBundleIdentifier</key>
+            <string>io.github.thecuddlybear.smt-level-editor</string>
+            <key>CFBundleName</key>
+            <string>SMT Level Editor</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${PLIST_VERSION}</string>
+            <key>CFBundleVersion</key>
+            <string>${PLIST_VERSION}</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>11.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+            <key>NSSupportsAutomaticGraphicsSwitching</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          codesign --force --deep --sign - "${APP_BUNDLE}"
+          ln -s /Applications "${DMG_STAGE}/Applications"
+
+          mkdir -p "dist"
+          DMG_OUT="dist/${STAGE}.dmg"
+          for attempt in 1 2 3; do
+            if hdiutil create -volname "SMT Level Editor" -srcfolder "${DMG_STAGE}" -ov -format UDZO "${DMG_OUT}"; then
+              break
+            fi
+            if [ "${attempt}" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 2
+          done
+          test -s "${DMG_OUT}"
 
       - name: Package archive (Windows)
         if: matrix.archive == 'zip'

@@ -62,4 +62,19 @@ fn main() {
     println!("cargo:rustc-env=APP_VERSION={app_version}");
     println!("cargo:rustc-env=APP_GIT_SHA={app_git_sha}");
     println!("cargo:rustc-env=APP_TARGET={app_target}");
+
+    #[cfg(windows)]
+    {
+        let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+        if target_os == "windows" {
+            println!("cargo:rerun-if-changed=assets/icon.ico");
+            println!("cargo:rerun-if-changed=assets/windows/app.rc");
+            embed_resource::compile(
+                "assets/windows/app.rc",
+                embed_resource::ParamsIncludeDirs(["assets"]),
+            )
+            .manifest_required()
+            .unwrap();
+        }
+    }
 }

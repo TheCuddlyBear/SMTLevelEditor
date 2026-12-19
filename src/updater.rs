@@ -73,12 +73,12 @@ pub fn platform_asset_spec_for(os: &str, arch: &str) -> Option<PlatformAssetSpec
         }),
         ("macos", "x86_64") => Some(PlatformAssetSpec {
             platform: "macos-x86_64",
-            archive_ext: ".tar.gz",
+            archive_ext: ".dmg",
             binary_name: "smt-level-editor",
         }),
         ("macos", "aarch64") => Some(PlatformAssetSpec {
             platform: "macos-arm64",
-            archive_ext: ".tar.gz",
+            archive_ext: ".dmg",
             binary_name: "smt-level-editor",
         }),
         _ => None,
@@ -332,6 +332,184 @@ pub fn extract_binary_from_tar_gz(
     bail!("Could not find '{binary_name}' inside tar.gz archive")
 }
 
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub fn macos_app_bundle_for_exe(exe_path: &Path) -> Option<PathBuf> {
+    let macos_dir = exe_path.parent()?;
+    if macos_dir.file_name()?.to_str()? != "MacOS" {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()?.to_str()? != "Contents" {
+        return None;
+    }
+    let bundle_dir = contents_dir.parent()?;
+    let ext = bundle_dir.extension()?.to_str()?;
+    if ext.eq_ignore_ascii_case("app") {
+        Some(bundle_dir.to_path_buf())
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct DmgMountGuard {
+    mount_dir: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for DmgMountGuard {
+    fn drop(&mut self) {
+        let _ = Command::new("hdiutil")
+            .args(["detach"])
+            .arg(&self.mount_dir)
+            .arg("-force")
+            .status();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn install_from_macos_dmg(
+    archive_path: &Path,
+    current_exe: &Path,
+    binary_name: &str,
+    temp_dir: &Path,
+    progress: &DownloadProgress,
+) -> Result<PathBuf> {
+    progress.set_stage("Mounting disk image...");
+    let mount_dir = temp_dir.join("dmg-mount");
+    fs::create_dir_all(&mount_dir)
+        .with_context(|| format!("Failed to create mount directory '{}'", mount_dir.display()))?;
+
+    let attach = Command::new("hdiutil")
+        .arg("attach")
+        .arg(archive_path)
+        .args(["-nobrowse", "-readonly", "-mountpoint"])
+        .arg(&mount_dir)
+        .output()
+        .context("Failed to execute hdiutil to mount disk image")?;
+    if !attach.status.success() {
+        let stderr = String::from_utf8_lossy(&attach.stderr);
+        bail!("Failed to mount disk image '{}': {}", archive_path.display(), stderr.trim());
+    }
+    let _mount_guard = DmgMountGuard {
+        mount_dir: mount_dir.clone(),
+    };
+
+    let preferred = mount_dir.join("SMT Level Editor.app");
+    let mounted_app = if preferred.is_dir() {
+        preferred
+    } else {
+        let mut found = None;
+        for entry in fs::read_dir(&mount_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir()
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+            {
+                found = Some(path);
+                break;
+            }
+        }
+        found.context("Could not find an application bundle (.app) inside the mounted DMG")?
+    };
+
+    if let Some(installed_bundle) = macos_app_bundle_for_exe(current_exe) {
+        progress.set_stage("Updating application bundle...");
+        let parent_dir = installed_bundle.parent().with_context(|| {
+            format!(
+                "Could not determine parent directory for '{}'",
+                installed_bundle.display()
+            )
+        })?;
+        let pid = std::process::id();
+        let staging_bundle = parent_dir.join(format!(".smt-level-editor-update-new-{pid}"));
+        let backup_bundle = parent_dir.join(format!(".smt-level-editor-update-old-{pid}"));
+        let _ = fs::remove_dir_all(&staging_bundle);
+        let _ = fs::remove_dir_all(&backup_bundle);
+
+        let ditto = Command::new("ditto")
+            .arg(&mounted_app)
+            .arg(&staging_bundle)
+            .output()
+            .context("Failed to execute ditto to stage application bundle")?;
+        if !ditto.status.success() {
+            let _ = fs::remove_dir_all(&staging_bundle);
+            let stderr = String::from_utf8_lossy(&ditto.stderr);
+            bail!(
+                "Failed to copy updated app bundle into '{}' (check folder permissions or install manually from the DMG): {}",
+                parent_dir.display(),
+                stderr.trim()
+            );
+        }
+
+        // Best-effort clear quarantine attribute so the updated bundle launches cleanly.
+        let _ = Command::new("xattr")
+            .args(["-dr", "com.apple.quarantine"])
+            .arg(&staging_bundle)
+            .status();
+
+        if let Err(err) = fs::rename(&installed_bundle, &backup_bundle) {
+            let _ = fs::remove_dir_all(&staging_bundle);
+            bail!(
+                "Failed to move existing app bundle '{}' aside (check permissions or install manually from the DMG): {err}",
+                installed_bundle.display()
+            );
+        }
+
+        if let Err(err) = fs::rename(&staging_bundle, &installed_bundle) {
+            let _ = fs::rename(&backup_bundle, &installed_bundle);
+            let _ = fs::remove_dir_all(&staging_bundle);
+            bail!(
+                "Failed to move updated app bundle into '{}': {err}",
+                installed_bundle.display()
+            );
+        }
+
+        let _ = fs::remove_dir_all(&backup_bundle);
+        Ok(installed_bundle
+            .join("Contents")
+            .join("MacOS")
+            .join(binary_name))
+    } else {
+        progress.set_stage("Extracting update...");
+        let src_bin = mounted_app.join("Contents").join("MacOS").join(binary_name);
+        let extracted_path = temp_dir.join(binary_name);
+        fs::copy(&src_bin, &extracted_path).with_context(|| {
+            format!(
+                "Failed to copy '{}' from mounted DMG",
+                src_bin.display()
+            )
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&extracted_path, fs::Permissions::from_mode(0o755));
+        }
+
+        progress.set_stage("Replacing executable...");
+        if let Err(err) = self_replace::self_replace(&extracted_path) {
+            let is_perm = matches!(err.kind(), std::io::ErrorKind::PermissionDenied);
+            if is_perm {
+                bail!(
+                    "Permission denied while replacing '{}'. Try moving the editor to a user-writable folder or updating manually from GitHub Releases. ({err})",
+                    current_exe.display()
+                );
+            }
+            return Err(err).with_context(|| {
+                format!(
+                    "Failed to replace executable '{}'",
+                    current_exe.display()
+                )
+            });
+        }
+
+        Ok(current_exe.to_path_buf())
+    }
+}
+
 pub fn open_url(url: &str) {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return;
@@ -506,6 +684,23 @@ pub fn download_verify_and_replace(
             }
         }
 
+        if spec.archive_ext == ".dmg" {
+            #[cfg(target_os = "macos")]
+            {
+                return install_from_macos_dmg(
+                    &archive_path,
+                    &current_exe,
+                    spec.binary_name,
+                    &temp_dir,
+                    &progress,
+                );
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                bail!("DMG updates are only supported on macOS");
+            }
+        }
+
         progress.set_stage("Extracting update...");
         if spec.archive_ext == ".zip" {
             extract_binary_from_zip(&archive_path, spec.binary_name, &extracted_path)?;
@@ -642,6 +837,17 @@ impl UpdateStore {
         let UpdateState::Installed { exe_path, .. } = &self.state else {
             bail!("No installed update pending restart");
         };
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(bundle) = macos_app_bundle_for_exe(exe_path) {
+                Command::new("open")
+                    .arg("-n")
+                    .arg(&bundle)
+                    .spawn()
+                    .with_context(|| format!("Failed to launch '{}'", bundle.display()))?;
+                return Ok(());
+            }
+        }
         Command::new(exe_path)
             .spawn()
             .with_context(|| format!("Failed to launch '{}'", exe_path.display()))?;
@@ -666,7 +872,7 @@ mod tests {
         assert!(!is_newer_version("1.2.0", "v1.2.0-beta.1"));
         assert!(!is_newer_version("1.2.0", "not-a-version"));
 
-        // Non-semver dev build falls back to CARGO_PKG_VERSION (1.2.0).
+        // Non-semver dev build falls back to CARGO_PKG_VERSION.
         assert!(is_newer_version("dev-abcdef1", "v99.0.0"));
         assert!(!is_newer_version("dev-abcdef1", "v0.0.1"));
     }
@@ -675,18 +881,23 @@ mod tests {
     fn platform_asset_selection() {
         let assets = vec![
             ReleaseAsset {
-                name: "smt-level-editor-v1.3.0-windows-x86_64.zip".to_string(),
+                name: "smt-level-editor-v1.3.1-windows-x86_64.zip".to_string(),
                 browser_download_url: "https://example.com/win-x64.zip".to_string(),
                 size: 100,
             },
             ReleaseAsset {
-                name: "smt-level-editor-v1.3.0-linux-x86_64.tar.gz".to_string(),
+                name: "smt-level-editor-v1.3.1-linux-x86_64.tar.gz".to_string(),
                 browser_download_url: "https://example.com/linux-x64.tar.gz".to_string(),
                 size: 200,
             },
             ReleaseAsset {
-                name: "smt-level-editor-v1.3.0-macos-arm64.tar.gz".to_string(),
-                browser_download_url: "https://example.com/mac-arm64.tar.gz".to_string(),
+                name: "smt-level-editor-v1.3.1-macos-x86_64.dmg".to_string(),
+                browser_download_url: "https://example.com/mac-x64.dmg".to_string(),
+                size: 250,
+            },
+            ReleaseAsset {
+                name: "smt-level-editor-v1.3.1-macos-arm64.dmg".to_string(),
+                browser_download_url: "https://example.com/mac-arm64.dmg".to_string(),
                 size: 300,
             },
             ReleaseAsset {
@@ -699,19 +910,25 @@ mod tests {
         let win = platform_asset_spec_for("windows", "x86_64").unwrap();
         assert_eq!(
             select_platform_asset(&assets, win).unwrap().name,
-            "smt-level-editor-v1.3.0-windows-x86_64.zip"
+            "smt-level-editor-v1.3.1-windows-x86_64.zip"
         );
 
         let linux = platform_asset_spec_for("linux", "x86_64").unwrap();
         assert_eq!(
             select_platform_asset(&assets, linux).unwrap().name,
-            "smt-level-editor-v1.3.0-linux-x86_64.tar.gz"
+            "smt-level-editor-v1.3.1-linux-x86_64.tar.gz"
+        );
+
+        let mac_x64 = platform_asset_spec_for("macos", "x86_64").unwrap();
+        assert_eq!(
+            select_platform_asset(&assets, mac_x64).unwrap().name,
+            "smt-level-editor-v1.3.1-macos-x86_64.dmg"
         );
 
         let mac_arm = platform_asset_spec_for("macos", "aarch64").unwrap();
         assert_eq!(
             select_platform_asset(&assets, mac_arm).unwrap().name,
-            "smt-level-editor-v1.3.0-macos-arm64.tar.gz"
+            "smt-level-editor-v1.3.1-macos-arm64.dmg"
         );
 
         let win_arm = platform_asset_spec_for("windows", "aarch64").unwrap();
@@ -724,22 +941,48 @@ mod tests {
         let hash_b = "B".repeat(64);
         let hash_c = "c".repeat(64);
         let text = format!(
-            "# comment\n{hash_a}  smt-level-editor-v1.3.0-windows-x86_64.zip\n{hash_b} *smt-level-editor-v1.3.0-linux-x86_64.tar.gz\n{hash_c} ./smt-level-editor-v1.3.0-macos-arm64.tar.gz\n"
+            "# comment\n{hash_a}  smt-level-editor-v1.3.1-windows-x86_64.zip\n{hash_b} *smt-level-editor-v1.3.1-linux-x86_64.tar.gz\n{hash_c} ./smt-level-editor-v1.3.1-macos-arm64.dmg\n"
         );
 
         assert_eq!(
-            parse_sha256sums(&text, "smt-level-editor-v1.3.0-windows-x86_64.zip"),
+            parse_sha256sums(&text, "smt-level-editor-v1.3.1-windows-x86_64.zip"),
             Some(hash_a)
         );
         assert_eq!(
-            parse_sha256sums(&text, "smt-level-editor-v1.3.0-linux-x86_64.tar.gz"),
+            parse_sha256sums(&text, "smt-level-editor-v1.3.1-linux-x86_64.tar.gz"),
             Some("b".repeat(64))
         );
         assert_eq!(
-            parse_sha256sums(&text, "smt-level-editor-v1.3.0-macos-arm64.tar.gz"),
+            parse_sha256sums(&text, "smt-level-editor-v1.3.1-macos-arm64.dmg"),
             Some(hash_c)
         );
         assert_eq!(parse_sha256sums(&text, "missing.zip"), None);
+    }
+
+    #[test]
+    fn macos_app_bundle_detection() {
+        assert_eq!(
+            macos_app_bundle_for_exe(Path::new(
+                "/Applications/SMT Level Editor.app/Contents/MacOS/smt-level-editor"
+            )),
+            Some(PathBuf::from("/Applications/SMT Level Editor.app"))
+        );
+        assert_eq!(
+            macos_app_bundle_for_exe(Path::new("/usr/local/bin/smt-level-editor")),
+            None
+        );
+        assert_eq!(
+            macos_app_bundle_for_exe(Path::new(
+                "/Applications/NotABundle/Contents/MacOS/smt-level-editor"
+            )),
+            None
+        );
+        assert_eq!(
+            macos_app_bundle_for_exe(Path::new(
+                "/Applications/SMT Level Editor.app/Other/MacOS/smt-level-editor"
+            )),
+            None
+        );
     }
 
     #[test]

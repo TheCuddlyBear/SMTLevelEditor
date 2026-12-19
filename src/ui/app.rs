@@ -142,7 +142,7 @@ impl AppView {
         let editor_store = self.store.clone();
         let update_store = self.update_store.clone();
         let bounds = Bounds::centered(None, size(px(640.0), px(600.0)), cx);
-        let options = WindowOptions {
+        let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(560.0), px(480.0))),
             window_decorations: Some(WindowDecorations::Client),
@@ -154,6 +154,7 @@ impl AppView {
             is_resizable: true,
             ..Default::default()
         };
+        crate::ui::apply_window_identity(&mut options);
         let task = cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| SettingsWindow::new(settings_store, editor_store, update_store, cx));
             let focus = view.read(cx).focus_handle(cx);
@@ -185,7 +186,7 @@ impl AppView {
         let settings_store = self.settings_store.clone();
         let editor_store = self.store.clone();
         let bounds = Bounds::centered(None, size(px(460.0), px(520.0)), cx);
-        let options = WindowOptions {
+        let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(420.0), px(420.0))),
             window_decorations: Some(WindowDecorations::Client),
@@ -197,6 +198,7 @@ impl AppView {
             is_resizable: false,
             ..Default::default()
         };
+        crate::ui::apply_window_identity(&mut options);
         let task = cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| AboutWindow::new(update_store, settings_store, editor_store, cx));
             let focus = view.read(cx).focus_handle(cx);

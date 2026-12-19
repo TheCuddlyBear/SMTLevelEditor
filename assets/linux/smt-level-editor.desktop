@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SMT Level Editor
+Comment=Piano-roll level editor for TouchMusic / SMTGame
+Exec=smt-level-editor
+Icon=smt-level-editor
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+StartupWMClass=smt-level-editor
