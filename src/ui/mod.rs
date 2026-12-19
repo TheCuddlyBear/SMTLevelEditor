@@ -1,6 +1,7 @@
 pub mod about_window;
 pub mod app;
 pub mod inspector;
+pub mod midi_import_window;
 pub mod piano_roll;
 pub mod project_manager;
 pub mod settings_window;

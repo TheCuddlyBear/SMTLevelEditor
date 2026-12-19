@@ -1,8 +1,9 @@
 use crate::audio::{AudioEngine, DecodedAudio, decode_audio_file};
 use crate::level::{
-    EditorDocument, EditorNote, SnapDivision, ValidationIssue, save_level, snap_chart_ms,
-    snap_step_ms, validate_document,
+    CURRENT_FORMAT_VERSION, EditorDocument, EditorNote, LevelNote, SnapDivision, ValidationIssue,
+    save_level, snap_chart_ms, snap_step_ms, validate_document,
 };
+use crate::midi::MidiImportMode;
 use crate::settings::AppSettings;
 use anyhow::Result;
 use gpui::*;
@@ -27,6 +28,7 @@ pub struct ClipboardNote {
 pub enum StoreEvent {
     DocumentLoaded,
     DocumentMutated,
+    NotesImported,
 }
 
 pub struct EditorStore {
@@ -505,6 +507,74 @@ impl EditorStore {
         self.set_status(format!("Format version set to v{clamped}"), false, cx);
         cx.emit(StoreEvent::DocumentMutated);
         cx.notify();
+    }
+
+    pub fn import_notes(
+        &mut self,
+        notes: Vec<LevelNote>,
+        mode: MidiImportMode,
+        new_bpm: Option<i32>,
+        source_summary: &str,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let Some(doc) = &mut self.document else {
+            return 0;
+        };
+
+        doc.push_undo();
+        if mode == MidiImportMode::Replace {
+            doc.notes.clear();
+        }
+        self.selected_notes.clear();
+
+        let mut has_lyrics = false;
+        let count = notes.len();
+        for note in notes {
+            let onset_ms = note.onset_ms.max(0);
+            let offset_ms = note.offset_ms.max(onset_ms.saturating_add(20));
+            let pitch = note.pitch.clamp(0, 127);
+            let lyric = note
+                .lyric
+                .map(|l| l.replace(['\r', '\n'], " ").trim().to_string())
+                .filter(|l| !l.is_empty());
+            if lyric.is_some() {
+                has_lyrics = true;
+            }
+            let uid = doc.alloc_uid();
+            doc.notes.push(EditorNote {
+                uid,
+                onset_ms,
+                offset_ms,
+                pitch,
+                lyric,
+            });
+            self.selected_notes.insert(uid);
+        }
+
+        if has_lyrics && doc.metadata.format_version < CURRENT_FORMAT_VERSION {
+            doc.metadata.format_version = CURRENT_FORMAT_VERSION;
+        }
+        if let Some(bpm) = new_bpm {
+            doc.metadata.bpm = bpm.clamp(1, 999);
+        }
+
+        doc.sort_notes();
+        doc.dirty = true;
+        self.sync_audio_chart();
+
+        let status = if new_bpm.is_some() && has_lyrics {
+            format!("Imported {count} note(s) + lyrics from {source_summary} (v2, BPM updated)")
+        } else if has_lyrics {
+            format!("Imported {count} note(s) + lyrics from {source_summary} (v2)")
+        } else if new_bpm.is_some() {
+            format!("Imported {count} note(s) from {source_summary} (BPM updated)")
+        } else {
+            format!("Imported {count} note(s) from {source_summary}")
+        };
+        self.set_status(status, false, cx);
+        cx.emit(StoreEvent::NotesImported);
+        cx.notify();
+        count
     }
 
     pub fn select_next_note(&mut self, cx: &mut Context<Self>) {

@@ -84,7 +84,7 @@ pub struct PianoRollView {
 impl PianoRollView {
     pub fn new(store: Entity<EditorStore>, cx: &mut Context<Self>) -> Self {
         cx.subscribe(&store, |this, _store, event, cx| {
-            if matches!(event, StoreEvent::DocumentLoaded) {
+            if matches!(event, StoreEvent::DocumentLoaded | StoreEvent::NotesImported) {
                 this.center_on_content(false, cx);
             }
             cx.notify();

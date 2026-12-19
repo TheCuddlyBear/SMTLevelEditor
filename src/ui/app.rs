@@ -1,9 +1,11 @@
 use crate::audio::{AudioEngine, decode_audio_file_with_progress};
 use crate::level::{SnapDivision, format_timecode, load_level, ms_to_bar_beat};
+use crate::midi::{ParsedMidi, parse_midi_file};
 use crate::settings::SettingsStore;
 use crate::theme;
 use crate::ui::about_window::AboutWindow;
-use crate::ui::inspector::InspectorView;
+use crate::ui::inspector::{InspectorEvent, InspectorView};
+use crate::ui::midi_import_window::MidiImportWindow;
 use crate::ui::piano_roll::PianoRollView;
 use crate::ui::project_manager::{ProjectManagerEvent, ProjectManagerView};
 use crate::ui::settings_window::SettingsWindow;
@@ -56,6 +58,7 @@ pub struct AppView {
     inspector: Entity<InspectorView>,
     settings_window: Option<WindowHandle<SettingsWindow>>,
     about_window: Option<WindowHandle<AboutWindow>>,
+    midi_import_window: Option<WindowHandle<MidiImportWindow>>,
     dragging_mixer: Option<MixerChannel>,
     song_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     notes_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -90,6 +93,13 @@ impl AppView {
         })
         .detach();
 
+        cx.subscribe(&inspector, |this, _, event, cx| match event {
+            InspectorEvent::ImportMidi => {
+                this.pick_and_open_midi_import(cx);
+            }
+        })
+        .detach();
+
         if initial_settings.check_updates_on_startup {
             let prerelease = initial_settings.include_prereleases;
             update_store.update(cx, |u, cx| {
@@ -104,6 +114,9 @@ impl AppView {
                     let _ = handle.update(cx, |_, win, _| win.remove_window());
                 }
                 if let Some(handle) = this.about_window.take() {
+                    let _ = handle.update(cx, |_, win, _| win.remove_window());
+                }
+                if let Some(handle) = this.midi_import_window.take() {
                     let _ = handle.update(cx, |_, win, _| win.remove_window());
                 }
             });
@@ -124,6 +137,7 @@ impl AppView {
             inspector,
             settings_window: None,
             about_window: None,
+            midi_import_window: None,
             dragging_mixer: None,
             song_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             notes_slider_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -219,6 +233,93 @@ impl AppView {
         .detach();
     }
 
+    fn pick_and_open_midi_import(&mut self, cx: &mut Context<Self>) {
+        if self.screen != AppScreen::Editor {
+            return;
+        }
+        let start_dir = self
+            .store
+            .read(cx)
+            .document
+            .as_ref()
+            .map(|d| d.level_dir.clone());
+        let task = cx.background_executor().spawn(async move {
+            let mut dialog = rfd::FileDialog::new()
+                .set_title("Import MIDI Notes")
+                .add_filter("MIDI Files", &["mid", "midi", "smf", "kar"]);
+            if let Some(dir) = start_dir {
+                dialog = dialog.set_directory(dir);
+            }
+            let picked = dialog.pick_file()?;
+            Some(parse_midi_file(&picked))
+        });
+
+        cx.spawn(async move |this, cx| {
+            let Some(result) = task.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(parsed) => this.open_midi_import_window(Arc::new(parsed), cx),
+                Err(err) => {
+                    this.store.update(cx, |s, cx| {
+                        s.set_status(format!("MIDI import failed: {err}"), true, cx);
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_midi_import_window(&mut self, parsed: Arc<ParsedMidi>, cx: &mut Context<Self>) {
+        if let Some(handle) = self.midi_import_window {
+            let parsed_for_update = Arc::clone(&parsed);
+            if handle
+                .update(cx, move |win_view, win, cx| {
+                    win_view.set_midi(parsed_for_update, cx);
+                    win.activate_window();
+                })
+                .is_ok()
+            {
+                return;
+            }
+            self.midi_import_window = None;
+        }
+
+        let editor_store = self.store.clone();
+        let bounds = Bounds::centered(None, size(px(680.0), px(620.0)), cx);
+        let mut options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(580.0), px(500.0))),
+            window_decorations: Some(WindowDecorations::Client),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Import MIDI Notes".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(12.0), px(10.0))),
+            }),
+            is_resizable: true,
+            ..Default::default()
+        };
+        crate::ui::apply_window_identity(&mut options);
+        let task = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| MidiImportWindow::new(editor_store, parsed, cx));
+            let focus = view.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            view
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(handle) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(prev) = this.midi_import_window.replace(handle)
+                        && prev != handle
+                    {
+                        let _ = prev.update(cx, |_, win, _| win.remove_window());
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     fn render_titlebar_actions(&self, cx: &mut Context<Self>) -> AnyElement {
         let update_badge = match &self.update_store.read(cx).state {
             UpdateState::Available(rel) => Some((
@@ -263,6 +364,12 @@ impl AppView {
                         .on_click(cx.listener(|this, _, _, cx| this.open_about(cx)))
                         .child(label),
                 )
+            })
+            .when(self.screen == AppScreen::Editor, |d| {
+                d.child(titlebar_action_btn("tb-import-midi", "Import MIDI").on_click(
+                    cx.listener(|this, _, _, cx| this.pick_and_open_midi_import(cx)),
+                ))
+                .child(div().w(px(1.0)).h(px(13.0)).bg(theme::c(theme::BORDER)))
             })
             .child(titlebar_action_btn("tb-settings", "Settings").on_click(
                 cx.listener(|this, _, _, cx| this.open_settings(cx)),
@@ -415,6 +522,9 @@ impl AppView {
             return;
         }
         self.store.read(cx).audio.pause();
+        if let Some(handle) = self.midi_import_window.take() {
+            let _ = handle.update(cx, |_, win, _| win.remove_window());
+        }
         self.confirm_leave_dirty = false;
         self.screen = AppScreen::ProjectManager;
         self.project_manager.update(cx, |pm, cx| pm.refresh(cx));
@@ -511,6 +621,10 @@ impl AppView {
                 }
                 "d" => {
                     self.store.update(cx, |s, cx| s.duplicate_selected(cx));
+                    cx.stop_propagation();
+                }
+                "i" => {
+                    self.pick_and_open_midi_import(cx);
                     cx.stop_propagation();
                 }
                 _ => {}

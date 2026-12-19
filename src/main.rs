@@ -1,5 +1,6 @@
 mod audio;
 mod level;
+mod midi;
 mod projects;
 mod settings;
 mod theme;

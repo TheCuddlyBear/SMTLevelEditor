@@ -6,6 +6,11 @@ use crate::ui::text_input::{InputMode, TextInput, TextInputEvent};
 use gpui::*;
 use std::time::Instant;
 
+#[derive(Debug, Clone)]
+pub enum InspectorEvent {
+    ImportMidi,
+}
+
 pub struct InspectorView {
     store: Entity<EditorStore>,
     title_input: Entity<TextInput>,
@@ -20,6 +25,8 @@ pub struct InspectorView {
     tap_times: Vec<Instant>,
     syncing: bool,
 }
+
+impl EventEmitter<InspectorEvent> for InspectorView {}
 
 impl InspectorView {
     pub fn new(store: Entity<EditorStore>, cx: &mut Context<Self>) -> Self {
@@ -36,7 +43,9 @@ impl InspectorView {
 
         cx.subscribe(&store, |this, _, event, cx| {
             match event {
-                StoreEvent::DocumentLoaded | StoreEvent::DocumentMutated => {
+                StoreEvent::DocumentLoaded
+                | StoreEvent::DocumentMutated
+                | StoreEvent::NotesImported => {
                     this.sync_from_store(cx);
                 }
             }
@@ -628,6 +637,24 @@ impl Render for InspectorView {
                             .justify_center()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.pick_replacement_audio(cx);
+                            })),
+                    ),
+            )
+            // === MIDI IMPORT ===
+            .child(
+                section_card("MIDI Import")
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::c(theme::TEXT_MUTED))
+                            .child("Import note charts and lyrics from a .mid file"),
+                    )
+                    .child(
+                        small_btn("import-midi", "Import MIDI Notes...")
+                            .w_full()
+                            .justify_center()
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(InspectorEvent::ImportMidi);
                             })),
                     ),
             )
